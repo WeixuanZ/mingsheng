@@ -21,7 +21,7 @@ The browser path serves `web-display/` and a WebSocket at `/ws` from the phone. 
 
 ## What the installed app does
 
-Open 明声, allow the microphone, and speak Chinese. The first launch downloads the models from Hugging Face. If that host does not answer within a few seconds, the same files are fetched from [hf-mirror.com](https://hf-mirror.com). Nothing is uploaded. After the weights are on the device, listening works offline. A file that already arrived is not downloaded again. If both hosts fail, the screen says so and stays quiet. It does not play a substitute.
+Open 明声, allow the microphone, and speak Chinese. The first launch downloads the models from Hugging Face. If that host does not answer, rate-limits the phone, or a file fails, the same files are fetched from [hf-mirror.com](https://hf-mirror.com). The screen shows which model is downloading and how far it has got. **模型** lists what is already on the phone and can delete one so it can be fetched again. Nothing is uploaded. After the weights are on the device, listening works offline. A file that already arrived is not downloaded again. If both hosts fail, the screen says so in Chinese and stays quiet. It does not play a substitute.
 
 The moving tail is **Paraformer**, rerun on the words so far. It is the batch model in FluidAudio, not a streaming model, so that tail is not a guaranteed 600 ms. When the voice stops, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
 

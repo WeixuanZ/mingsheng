@@ -26,6 +26,36 @@ public enum HardwareTier: String, Sendable {
     }
 }
 
+/// What the screen shows while a model is coming down.
+public struct ModelFetchUpdate: Sendable, Equatable {
+    public var name: String
+    public var fraction: Double?
+    public var note: String
+
+    public init(name: String, fraction: Double?, note: String) {
+        self.name = name
+        self.fraction = fraction
+        self.note = note
+    }
+}
+
+/// A model already stored on this device, or one this device still needs.
+public struct StoredModel: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let detail: String
+    public let bytes: Int64
+    public let ready: Bool
+
+    public init(id: String, title: String, detail: String, bytes: Int64, ready: Bool) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.bytes = bytes
+        self.ready = ready
+    }
+}
+
 /// Pluggable on-device speech engine for iPhone and Apple Silicon Mac.
 public protocol SpeechEngine: AnyObject, Sendable {
     var engineName: String { get }
@@ -37,6 +67,7 @@ public protocol SpeechEngine: AnyObject, Sendable {
     /// When true, a real second channel is Grandpa's lapel. A stereo microphone stays one table.
     func setLapelConnected(_ connected: Bool)
     func reassignSpeaker(turnId: String, newSpeakerId: String) async
+    func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?)
 }
 
 /// 16 kHz capture. Every channel of one microphone is mixed into the table.

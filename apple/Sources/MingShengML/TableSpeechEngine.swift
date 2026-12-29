@@ -65,6 +65,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var onEvent: (@Sendable (CompanionMessage) -> Void)?
     private var profiles: [SpeakerProfile] = []
     private var contextPrompt = ""
+    private let progressLock = NSLock()
+    private var progressHandler: (@Sendable (ModelFetchUpdate) -> Void)?
 
     /// Paraformer's decoder accepts a bounded number of frames, so a turn closes before that.
     private let maxUtteranceSamples = 16_000 * 8
@@ -107,7 +109,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         #endif
 
         do {
+            ModelMirror.onQwenProgress = { [weak self] fraction, note in
+                self?.emit(ModelFetchUpdate(name: "听写", fraction: fraction, note: note))
+            }
+            emit(ModelFetchUpdate(name: "听写", fraction: 0, note: "正在查看文件"))
             let qwenDir = try await ModelMirror.qwenDirectory(repo: qwenRepo)
+            emit(ModelFetchUpdate(name: "听写", fraction: nil, note: "正在打开"))
             qwen = try await Qwen3ASRModel.fromModelDirectory(qwenDir)
             await ModelMirror.prepareFluidAudio()
             do {
@@ -115,19 +122,20 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             } catch {
                 guard ModelMirror.shouldRetryOnMirror(error) else { throw error }
                 ModelMirror.useMirror()
+                emit(ModelFetchUpdate(name: "听写", fraction: nil, note: "官网暂不下，改用镜像"))
                 try await loadFluidModels()
             }
         } catch let error as ModelSpeechError {
             throw error
         } catch {
-            throw ModelSpeechError.modelsUnavailable(error.localizedDescription)
+            throw ModelSpeechError.modelsUnavailable(ModelMirror.explain(error))
         }
 
         if let directory = LapelWeights.directory() {
             do {
                 lapelModel = try await WhisperModel.fromDirectory(directory)
             } catch {
-                throw ModelSpeechError.modelsUnavailable("领夹模型：\(error.localizedDescription)")
+                throw ModelSpeechError.modelsUnavailable("领夹上的模型打不开。")
             }
             engineName += " + 领夹 LoRA"
         }
@@ -167,13 +175,44 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         audio.setLapelConnected(connected)
     }
 
+    public func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?) {
+        progressLock.lock()
+        progressHandler = handler
+        progressLock.unlock()
+    }
+
+    private func emit(_ update: ModelFetchUpdate) {
+        progressLock.lock()
+        let handler = progressHandler
+        progressLock.unlock()
+        handler?(update)
+    }
+
     private func loadFluidModels() async throws {
-        paraformer = try await ParaformerManager.load(precision: .fp16)
-        vad = try await VadManager()
+        paraformer = try await ParaformerManager.load(precision: .fp16, progressHandler: fluidProgress("跟着说"))
+        vad = try await VadManager(progressHandler: fluidProgress("有没有人说话"))
         let diarizer = SortformerDiarizer()
-        let models = try await SortformerModels.loadFromHuggingFace(config: diarizer.config)
+        let models = try await SortformerModels.loadFromHuggingFace(
+            config: diarizer.config,
+            progressHandler: fluidProgress("分清是谁")
+        )
         diarizer.initialize(models: models)
         sortformer = diarizer
+    }
+
+    private func fluidProgress(_ name: String) -> ProgressHandler {
+        return { [weak self] snap in
+            let note: String
+            switch snap.phase {
+            case .listing:
+                note = "正在查看有哪些文件"
+            case .downloading(let done, let total):
+                note = total > 0 ? "已完成 \(done) 个，共 \(total) 个" : "正在下载"
+            case .compiling:
+                note = "第一次打开要准备一下"
+            }
+            self?.emit(ModelFetchUpdate(name: name, fraction: snap.fractionCompleted, note: note))
+        }
     }
 
     public func reassignSpeaker(turnId: String, newSpeakerId: String) async {

@@ -37,6 +37,10 @@ public final class CaptionViewModel: ObservableObject {
     @Published public var hintText: String
 
     @Published public var lapelConnected = false
+    @Published public var downloadFraction: Double?
+    @Published public var showModels = false
+    @Published public var storedModels: [StoredModel] = []
+    @Published public var pendingDelete: StoredModel?
 
     private var engine: SpeechEngine
     private var heldTurns: [CaptionTurn] = []
@@ -57,8 +61,8 @@ public final class CaptionViewModel: ObservableObject {
         self.hintText = "这台屏幕只显示字幕。用 iPhone 上的明声开始共享。"
         #else
         self.fontSize = 48
-        self.statusText = "正在准备模型"
-        self.hintText = "第一次从 Hugging Face 下载模型。如果那个网站打不开，会改用 hf-mirror.com。下完之后可以离线用。虚线是还没定的字，停顿之后变成实线。说话人要你点一下名字。"
+        self.statusText = "正在下载"
+        self.hintText = "第一次要联网。下完以后，不联网也能听。"
         #endif
         share.startListening()
         share.snapshotProvider = { [weak self] in
@@ -87,7 +91,7 @@ public final class CaptionViewModel: ObservableObject {
                         self.browserError = nil
                     } else {
                         self.browserURL = nil
-                        self.browserError = "先连上 Wi-Fi，才能把字幕送到别的屏幕。"
+                        self.browserError = "先连上 Wi-Fi，才能把字送到别的屏幕。"
                     }
                 } else if let error {
                     self.browserError = error
@@ -105,12 +109,21 @@ public final class CaptionViewModel: ObservableObject {
         didStartEngine = true
         isPaused = false
         if !(engine is MockDinnerReplayEngine) {
-            statusText = "正在准备模型"
+            statusText = "正在下载"
+            hintText = "第一次要联网。下完以后，不联网也能听。"
         }
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = true
         #endif
         try? companionServer.start()
+        engine.setFetchProgress { [weak self] update in
+            Task { @MainActor in
+                guard let self else { return }
+                self.downloadFraction = update.fraction
+                self.statusText = "正在下载"
+                self.hintText = "\(update.name)。\(update.note)"
+            }
+        }
         Task {
             do {
                 try await engine.start(profiles: speakers) { [weak self] message in
@@ -120,8 +133,9 @@ public final class CaptionViewModel: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    self.statusText = "还不能听"
-                    self.hintText = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                    self.downloadFraction = nil
+                    self.statusText = "还没准备好"
+                    self.hintText = (error as? LocalizedError)?.errorDescription ?? "模型没下完。请再试一次。"
                     self.didStartEngine = false
                     #if os(iOS)
                     UIApplication.shared.isIdleTimerDisabled = false
@@ -134,7 +148,7 @@ public final class CaptionViewModel: ObservableObject {
 
     public func togglePause() {
         isPaused.toggle()
-        statusText = isPaused ? "屏幕停住，还在听" : (isRemoteDisplay ? "正在大屏上显示" : "正在听")
+        statusText = isPaused ? "画面停了，还在听" : (isRemoteDisplay ? "正在这块屏幕上显示" : "正在听")
         if !isPaused {
             for turn in heldTurns { upsert(turn) }
             heldTurns.removeAll()
@@ -145,8 +159,8 @@ public final class CaptionViewModel: ObservableObject {
         lapelConnected.toggle()
         engine.setLapelConnected(lapelConnected)
         hintText = lapelConnected
-            ? "领夹打开。麦克风的第二声道记成爷爷，并使用领夹模型。只有一个声道时，这一开关不起作用。"
-            : "领夹关闭。麦克风合成一路，一桌人由 Sortformer 分开。点名字才会记住这一轨。"
+            ? "领夹麦开了。第二路声音记成爷爷。手机只有一路麦时，这个开关没用。"
+            : "领夹麦关了。大家的声音一起听。点一下名字，就记住这一路是谁。"
     }
 
     public func increaseFont() { fontSize = min(72, fontSize + 4) }
@@ -179,10 +193,32 @@ public final class CaptionViewModel: ObservableObject {
         reassigningTurn = nil
     }
 
+    public func retryDownload() {
+        didStartEngine = false
+        startSessionIfNeeded()
+    }
+
+    public func refreshModels() {
+        #if os(tvOS)
+        storedModels = []
+        #else
+        storedModels = ModelMirror.storedModels()
+        #endif
+    }
+
+    public func deletePendingModel() {
+        guard let pendingDelete else { return }
+        #if !os(tvOS)
+        ModelMirror.deleteStoredModel(id: pendingDelete.id)
+        #endif
+        self.pendingDelete = nil
+        refreshModels()
+    }
+
     public func beginSharePlay() async {
         shareHint = await share.beginSharePlay()
         if share.isSharing, shareHint == nil {
-            statusText = isRemoteDisplay ? "正在大屏上显示" : "正在共享到大屏"
+            statusText = isRemoteDisplay ? "正在这块屏幕上显示" : "正在共享"
         }
     }
 
@@ -203,7 +239,7 @@ public final class CaptionViewModel: ObservableObject {
             try browserDisplay.start()
             publishBrowserSnapshot()
         } catch {
-            browserError = "打不开浏览器大屏。请确认没有别的程序占用端口。"
+            browserError = "打不开。过一会儿再试。"
         }
         #endif
     }
@@ -212,7 +248,7 @@ public final class CaptionViewModel: ObservableObject {
         isRemoteDisplay = true
         await engine.stop()
         didStartEngine = false
-        statusText = "正在大屏上显示"
+        statusText = "正在这块屏幕上显示"
     }
 
     private func noteShareEnded() {
@@ -226,7 +262,7 @@ public final class CaptionViewModel: ObservableObject {
             startSessionIfNeeded()
             #endif
         } else if didStartEngine {
-            statusText = isPaused ? "已暂停" : "正在听"
+            statusText = isPaused ? "画面停了，还在听" : "正在听"
         }
     }
 
@@ -234,7 +270,7 @@ public final class CaptionViewModel: ObservableObject {
         switch message {
         case let .sessionControl(action):
             isPaused = action == "pause"
-            statusText = isPaused ? "已暂停" : (isRemoteDisplay ? "正在大屏上显示" : "正在听")
+            statusText = isPaused ? "画面停了，还在听" : (isRemoteDisplay ? "正在这块屏幕上显示" : "正在听")
             if !fromShare { relay(message, fromShare: true) }
             return
         case let .reassignSpeaker(turnId, newSpeakerId):
@@ -244,9 +280,11 @@ public final class CaptionViewModel: ObservableObject {
         case let .hello(_, _, _, remoteSpeakers):
             if !remoteSpeakers.isEmpty { speakers = remoteSpeakers }
             if isRemoteDisplay {
-                statusText = "正在大屏上显示"
+                statusText = "正在这块屏幕上显示"
             } else if !isPaused {
+                downloadFraction = nil
                 statusText = "正在听"
+                hintText = "请说话。灰字还没定，停一下就写成实线。点一下名字，记住是谁。"
             }
         case let .captionUpsert(turn):
             if isPaused, !isRemoteDisplay {
@@ -331,13 +369,12 @@ public struct CaptionCanvasView: View {
                             }
                             Color.clear.frame(height: 96).id("bottom-anchor")
                         }
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 28)
-                        .frame(maxWidth: 980, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 22)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .simultaneousGesture(DragGesture(minimumDistance: 18).onChanged { _ in
-                        vm.isAutoScrollPaused = true
+                    .simultaneousGesture(DragGesture(minimumDistance: 24).onChanged { _ in
+                        if !vm.turns.isEmpty { vm.isAutoScrollPaused = true }
                     })
                     .onChange(of: vm.turns) { _, _ in
                         guard !vm.isAutoScrollPaused else { return }
@@ -347,7 +384,7 @@ public struct CaptionCanvasView: View {
                     }
                 }
             }
-            if vm.isAutoScrollPaused {
+            if vm.isAutoScrollPaused, !vm.turns.isEmpty {
                 Button {
                     vm.isAutoScrollPaused = false
                 } label: {
@@ -370,58 +407,97 @@ public struct CaptionCanvasView: View {
         .sheet(isPresented: $vm.showBigScreen) {
             bigScreenSheet
         }
+        .sheet(isPresented: $vm.showModels) {
+            modelSheet
+        }
+        .confirmationDialog(
+            "删掉之后要重新下载。",
+            isPresented: Binding(
+                get: { vm.pendingDelete != nil },
+                set: { if !$0 { vm.pendingDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) { vm.deletePendingModel() }
+            Button("取消", role: .cancel) { vm.pendingDelete = nil }
+        }
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(vm.statusText)
-                .font(.system(size: 36, weight: .semibold))
+                .font(.system(size: 32, weight: .semibold))
                 .foregroundStyle(ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if vm.statusText == "正在下载" {
+                if let fraction = vm.downloadFraction {
+                    ProgressView(value: min(max(fraction, 0), 1))
+                        .tint(ink)
+                } else {
+                    ProgressView()
+                        .tint(ink)
+                }
+            }
             Text(vm.hintText)
-                .font(.system(size: 20))
+                .font(.system(size: 18))
                 .foregroundStyle(mute)
                 .fixedSize(horizontal: false, vertical: true)
+            if vm.statusText == "还没准备好" {
+                Button("再试一次") { vm.retryDownload() }
+                    .font(.system(size: 18, weight: .semibold))
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 12)
+                    .foregroundStyle(surface)
+                    .background(ink)
+                    .clipShape(Capsule())
+                    .buttonStyle(.plain)
+            }
         }
-        .padding(.top, 24)
-        .frame(maxWidth: 640, alignment: .leading)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var topBar: some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
                 Text("明声")
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 22, weight: .bold))
                     .foregroundStyle(ink)
+                Circle()
+                    .fill(vm.isPaused ? Color(hex: "#F5B841") : Color(hex: "#5ED4B3"))
+                    .frame(width: 8, height: 8)
+                Text(vm.statusText)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(mute)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(vm.isPaused ? Color(hex: "#F5B841") : Color(hex: "#5ED4B3"))
-                        .frame(width: 9, height: 9)
-                    Text(vm.statusText)
-                        .font(.system(size: 15, weight: .medium))
+                    control("A−", action: vm.decreaseFont)
+                    Text("\(Int(vm.fontSize))")
+                        .font(.system(size: 15, weight: .semibold, design: .rounded))
                         .foregroundStyle(mute)
-                        .lineLimit(1)
+                        .frame(minWidth: 28)
+                    control("A+", action: vm.increaseFont)
+                    control(vm.isDarkMode ? "浅色" : "深色") { vm.isDarkMode.toggle() }
+                    #if !os(tvOS)
+                    control(vm.lapelConnected ? "领夹开" : "领夹", prominent: vm.lapelConnected, action: vm.toggleLapel)
+                    control("模型") {
+                        vm.refreshModels()
+                        vm.showModels = true
+                    }
+                    #endif
+                    control(vm.isPaused ? "继续" : "暂停", prominent: true, action: vm.togglePause)
+                    #if !os(tvOS)
+                    control("大屏") { vm.showBigScreen = true }
+                    #endif
                 }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                control("A−", action: vm.decreaseFont)
-                Text("\(Int(vm.fontSize))")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded))
-                    .foregroundStyle(mute)
-                    .frame(minWidth: 28)
-                control("A+", action: vm.increaseFont)
-                control(vm.isDarkMode ? "浅色" : "深色") { vm.isDarkMode.toggle() }
-                #if !os(tvOS)
-                control(vm.lapelConnected ? "领夹开" : "领夹", prominent: vm.lapelConnected, action: vm.toggleLapel)
-                #endif
-                control(vm.isPaused ? "继续" : "暂停", prominent: true, action: vm.togglePause)
-                #if !os(tvOS)
-                control("大屏") { vm.showBigScreen = true }
-                #endif
-            }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
     }
 
     private func control(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
@@ -473,18 +549,18 @@ public struct CaptionCanvasView: View {
     private var bigScreenSheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("放到更大的屏幕")
+                Text("放到大屏幕")
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(ink)
-                Text("两条路都可以。大屏上是同样的大字字幕，不是把手机画面缩小投过去。")
+                Text("字还是这么大，不是把手机画面投出去。")
                     .font(.system(size: 18))
                     .foregroundStyle(mute)
                     .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("SharePlay")
+                    Text("一起看")
                         .font(.system(size: 22, weight: .bold))
-                    Text("用 FaceTime 共享到 Apple TV、iPad 或 Mac。那些设备上的明声会显示完整字幕，字号按远处阅读来排。")
+                    Text("用 FaceTime 接到 Apple TV、iPad 或 Mac。对方也要打开明声。")
                         .font(.system(size: 17))
                         .foregroundStyle(mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -506,9 +582,9 @@ public struct CaptionCanvasView: View {
 
                 #if os(iOS)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("浏览器")
+                    Text("用浏览器打开")
                         .font(.system(size: 22, weight: .bold))
-                    Text("同一 Wi-Fi 上的电脑、平板或电视浏览器打开下面的地址。不需要安装明声。")
+                    Text("连同一个 Wi-Fi，在电脑、平板或电视的浏览器里打开下面的地址。不用安装。")
                         .font(.system(size: 17))
                         .foregroundStyle(mute)
                         .fixedSize(horizontal: false, vertical: true)
@@ -521,7 +597,7 @@ public struct CaptionCanvasView: View {
                     if let browserError = vm.browserError {
                         Text(browserError).foregroundStyle(Color(hex: "#9E3600"))
                     }
-                    Button(vm.browserURL == nil ? "打开浏览器大屏" : "关闭浏览器大屏") {
+                    Button(vm.browserURL == nil ? "打开" : "关掉") {
                         vm.toggleBrowserDisplay()
                     }
                     .buttonStyle(.borderedProminent)
@@ -534,10 +610,65 @@ public struct CaptionCanvasView: View {
                 Button("完成") { vm.showBigScreen = false }
                     .font(.system(size: 18, weight: .semibold))
             }
-            .padding(28)
-            .frame(maxWidth: 640, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(surface)
+    }
+
+    private var modelSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("手机里的模型")
+                    .font(.system(size: 32, weight: .bold))
+                    .foregroundStyle(ink)
+                Text("存在这台手机上，不会上传。下完就可以离线用。")
+                    .font(.system(size: 17))
+                    .foregroundStyle(mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(vm.storedModels) { model in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(model.title)
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(ink)
+                            Spacer()
+                            Text(model.ready ? byteText(model.bytes) : "还没有")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(mute)
+                        }
+                        Text(model.detail)
+                            .font(.system(size: 16))
+                            .foregroundStyle(mute)
+                        if model.ready {
+                            Button("删除") { vm.pendingDelete = model }
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#9E3600"))
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+                Button("再试一次") { vm.retryDownload() }
+                    .buttonStyle(.borderedProminent)
+                Button("完成") { vm.showModels = false }
+                    .font(.system(size: 18, weight: .semibold))
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(surface)
+        .onAppear { vm.refreshModels() }
+    }
+
+    private func byteText(_ bytes: Int64) -> String {
+        if bytes < 1_048_576 { return "不到 1 MB" }
+        let mb = Double(bytes) / 1_048_576
+        if mb >= 1024 { return String(format: "%.1f GB", mb / 1024) }
+        return String(format: "%.0f MB", mb)
     }
 }
 
@@ -577,9 +708,9 @@ public struct TurnRowView: View {
                     .underline(true, pattern: .dot, color: tentativeColor)
             )
             .font(.system(size: fontSize))
-            .lineSpacing(fontSize * 0.45)
+            .lineSpacing(8)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: fontSize * 16, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if turn.isOverlap {
                 Text("同时说话")

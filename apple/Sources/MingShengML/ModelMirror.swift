@@ -3,9 +3,10 @@ import FluidAudio
 import Foundation
 
 /// Hugging Face first. hf-mirror.com only if the official host does not answer.
-enum ModelMirror {
+public enum ModelMirror {
     static let official = "https://huggingface.co"
     static let mirror = "https://hf-mirror.com"
+    private static let mirrorUntilKey = "mingsheng.mirrorUntil"
 
     private static var chosen: String?
     private static let choiceLock = NSLock()
@@ -25,13 +26,15 @@ enum ModelMirror {
         if ns.domain == NSURLErrorDomain { return true }
         if let download = error as? DownloadError {
             switch download {
-            case .downloadFailed, .stalled, .invalidResponse, .htmlErrorResponse, .networkDisabled, .modelNotFound:
+            case .rateLimited, .downloadFailed, .stalled, .invalidResponse, .htmlErrorResponse,
+                    .networkDisabled, .modelNotFound, .invalidArtifact:
                 return true
-            default:
+            case .modelMissing, .sizeLimitExceeded:
                 return false
             }
         }
-        return false
+        let text = error.localizedDescription.lowercased()
+        return text.contains("429") || text.contains("rate limit") || text.contains("timed out")
     }
 
     static func useMirror() {
@@ -39,6 +42,68 @@ enum ModelMirror {
         chosen = mirror
         choiceLock.unlock()
         ModelRegistry.baseURL = mirror
+        let until = Date().addingTimeInterval(6 * 60 * 60).timeIntervalSince1970
+        UserDefaults.standard.set(until, forKey: mirrorUntilKey)
+    }
+
+    static func explain(_ error: Error) -> String {
+        if let model = error as? ModelSpeechError, let text = model.errorDescription {
+            return text
+        }
+        let text = error.localizedDescription.lowercased()
+        if text.contains("429") || text.contains("rate limit") {
+            return "官网暂时不让下了。镜像也没下完，过几分钟再试。"
+        }
+        if text.contains("network") || text.contains("offline") || text.contains("timed out")
+            || text.contains("internet") || text.contains("连接") {
+            return "网络不通。连上 Wi-Fi 后再试。"
+        }
+        return "模型没下完。请再试一次。"
+    }
+
+    /// Called while the Qwen files themselves are transferring.
+    static var onQwenProgress: (@Sendable (Double?, String) -> Void)?
+
+    public static func storedModels() -> [StoredModel] {
+        let repo = qwenRepo(for: HardwareTier.detectCurrent())
+        let folder = repo.split(separator: "/").last.map(String.init) ?? repo
+        let qwenURL = supportRootUnchecked()?.appendingPathComponent(folder, isDirectory: true)
+        let qwenReady = qwenURL.map {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent(".complete").path)
+        } ?? false
+        var rows = [
+            StoredModel(
+                id: "qwen",
+                title: "听写",
+                detail: "把这句话写成字",
+                bytes: qwenReady ? (qwenURL.map { byteSize(of: $0) } ?? 0) : 0,
+                ready: qwenReady
+            )
+        ]
+        let fluid = fluidRoot()
+        for item in fluidFolders {
+            let dir = fluid.appendingPathComponent(item.folder, isDirectory: true)
+            let ready = containsModel(dir)
+            rows.append(StoredModel(
+                id: item.id,
+                title: item.title,
+                detail: item.detail,
+                bytes: ready ? byteSize(of: dir) : 0,
+                ready: ready
+            ))
+        }
+        return rows
+    }
+
+    public static func deleteStoredModel(id: String) {
+        if id == "qwen" {
+            if let root = try? supportRoot() {
+                try? FileManager.default.removeItem(at: root)
+            }
+            return
+        }
+        guard let item = fluidFolders.first(where: { $0.id == id }) else { return }
+        try? FileManager.default.removeItem(at: fluidRoot().appendingPathComponent(item.folder, isDirectory: true))
     }
 
     /// A complete local copy of the MLX repo. Official host first, mirror if that fails.
@@ -51,7 +116,10 @@ enum ModelMirror {
         }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let files = try await list(repo: repo)
-        for file in files where file.type == "file" {
+        let needed = files.filter { $0.type == "file" }
+        let total = max(needed.count, 1)
+        for (index, file) in needed.enumerated() {
+            onQwenProgress?(Double(index) / Double(total), "第 \(index + 1) 个，共 \(needed.count) 个")
             let dest = root.appendingPathComponent(file.path)
             if alreadyHave(dest, size: file.size) { continue }
             try FileManager.default.createDirectory(
@@ -60,13 +128,14 @@ enum ModelMirror {
             )
             try await download(repo: repo, path: file.path, to: dest, expectedSize: file.size)
         }
+        onQwenProgress?(1, "文件已经到了")
         let config = root.appendingPathComponent("config.json")
         guard FileManager.default.fileExists(atPath: config.path) else {
-            throw ModelSpeechError.modelsUnavailable("Qwen3-ASR 没有 config.json。")
+            throw ModelSpeechError.modelsUnavailable("听写模型不完整，请重新下载。")
         }
         let contents = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         guard contents.contains(where: { $0.pathExtension == "safetensors" }) else {
-            throw ModelSpeechError.modelsUnavailable("Qwen3-ASR 的权重没有下完。")
+            throw ModelSpeechError.modelsUnavailable("听写模型的权重没下完。")
         }
         try Data("ok".utf8).write(to: marker)
         return root
@@ -83,12 +152,19 @@ enum ModelMirror {
         let existing = chosen
         choiceLock.unlock()
         if let existing { return existing }
-        let picked = await officialAnswers() ? official : mirror
-        choiceLock.lock()
-        if chosen == nil { chosen = picked }
-        let result = chosen ?? picked
-        choiceLock.unlock()
-        return result
+        if mirrorIsRemembered() {
+            useMirror()
+            return mirror
+        }
+        if await officialAnswers() {
+            choiceLock.lock()
+            if chosen == nil { chosen = official }
+            let result = chosen ?? official
+            choiceLock.unlock()
+            return result
+        }
+        useMirror()
+        return mirror
     }
 
     private static func officialAnswers() async -> Bool {
@@ -183,24 +259,70 @@ enum ModelMirror {
         return number.int64Value
     }
 
-    private static func check(_ response: URLResponse, what: String) throws {
+    private static func check(_ response: URLResponse, what _: String) throws {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw ModelSpeechError.modelsUnavailable("\(what) 下载失败（\(code)）。")
+            if code == 429 {
+                throw ModelSpeechError.modelsUnavailable("下载次数暂时用完了。过几分钟再试。")
+            }
+            throw ModelSpeechError.modelsUnavailable("下载失败了。请再试一次。")
         }
     }
 
     private static func fluidModelsPresent() -> Bool {
-        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return false
+        fluidFolders.allSatisfy { containsModel(fluidRoot().appendingPathComponent($0.folder, isDirectory: true)) }
+    }
+
+    private struct FluidFolder {
+        let id: String
+        let title: String
+        let detail: String
+        let folder: String
+    }
+
+    private static let fluidFolders = [
+        FluidFolder(id: "paraformer", title: "跟着说", detail: "话还没说完，先把字放出来", folder: "paraformer-large-zh-coreml"),
+        FluidFolder(id: "vad", title: "有没有人说话", detail: "没人说话的时候不往外写", folder: "silero-vad-coreml"),
+        FluidFolder(id: "sortformer", title: "分清是谁", detail: "把不同的人分开", folder: "sortformer"),
+    ]
+
+    private static func qwenRepo(for tier: HardwareTier) -> String {
+        switch tier {
+        case .appleSiliconMac: return "mlx-community/Qwen3-ASR-1.7B-8bit"
+        case .iPhonePro12GB: return "mlx-community/Qwen3-ASR-1.7B-4bit"
+        case .iPhonePro8GB: return "mlx-community/Qwen3-ASR-0.6B-4bit"
         }
-        let root = base.appendingPathComponent("FluidAudio/Models", isDirectory: true)
-        let names = ["paraformer-large-zh", "silero-vad", "sortformer"]
-        return names.allSatisfy { name in
-            let dir = root.appendingPathComponent(name, isDirectory: true)
-            guard let files = try? FileManager.default.subpathsOfDirectory(atPath: dir.path) else { return false }
-            return files.contains { $0.hasSuffix(".mlmodelc") || $0.contains(".mlmodelc/") }
+    }
+
+    private static func mirrorIsRemembered() -> Bool {
+        UserDefaults.standard.double(forKey: mirrorUntilKey) > Date().timeIntervalSince1970
+    }
+
+    private static func supportRootUnchecked() -> URL? {
+        try? supportRoot()
+    }
+
+    private static func fluidRoot() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return base.appendingPathComponent("FluidAudio/Models", isDirectory: true)
+    }
+
+    private static func containsModel(_ dir: URL) -> Bool {
+        guard let files = try? FileManager.default.subpathsOfDirectory(atPath: dir.path) else { return false }
+        return files.contains { $0.hasSuffix(".mlmodelc") || $0.contains(".mlmodelc/") }
+    }
+
+    private static func byteSize(of url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.fileSizeKey]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }
+        return total
     }
 
     private static func supportRoot() throws -> URL {
