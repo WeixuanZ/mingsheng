@@ -13,9 +13,9 @@ public enum ModelSpeechError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .microphoneDenied:
-            return "需要允许麦克风。请到「设置 → 隐私与安全性 → 麦克风」里打开明声。"
+            return "请在「设置」>「隐私与安全性」>「麦克风」中允许明声。"
         case .modelsUnavailable(let detail):
-            return "模型没有准备好。\(detail)"
+            return "模型未就绪。\(detail)"
         }
     }
 }
@@ -110,11 +110,11 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
         do {
             ModelMirror.onQwenProgress = { [weak self] fraction, note in
-                self?.emit(ModelFetchUpdate(name: "听写", fraction: fraction, note: note))
+                self?.emit(ModelFetchUpdate(name: "Qwen3-ASR", fraction: fraction, note: note))
             }
-            emit(ModelFetchUpdate(name: "听写", fraction: 0, note: "正在查看文件"))
+            emit(ModelFetchUpdate(name: "Qwen3-ASR", fraction: 0, note: "检查文件"))
             let qwenDir = try await ModelMirror.qwenDirectory(repo: qwenRepo)
-            emit(ModelFetchUpdate(name: "听写", fraction: nil, note: "正在打开"))
+            emit(ModelFetchUpdate(name: "Qwen3-ASR", fraction: nil, note: "加载中"))
             qwen = try await Qwen3ASRModel.fromModelDirectory(qwenDir)
             await ModelMirror.prepareFluidAudio()
             do {
@@ -122,7 +122,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             } catch {
                 guard ModelMirror.shouldRetryOnMirror(error) else { throw error }
                 ModelMirror.useMirror()
-                emit(ModelFetchUpdate(name: "听写", fraction: nil, note: "官网暂不下，改用镜像"))
+                emit(ModelFetchUpdate(name: "Qwen3-ASR", fraction: nil, note: "镜像"))
                 try await loadFluidModels()
             }
         } catch let error as ModelSpeechError {
@@ -135,9 +135,9 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             do {
                 lapelModel = try await WhisperModel.fromDirectory(directory)
             } catch {
-                throw ModelSpeechError.modelsUnavailable("领夹上的模型打不开。")
+                throw ModelSpeechError.modelsUnavailable("领夹模型无法加载")
             }
-            engineName += " + 领夹 LoRA"
+            engineName += " + lapel"
         }
 
         isActive = true
@@ -189,12 +189,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     }
 
     private func loadFluidModels() async throws {
-        paraformer = try await ParaformerManager.load(precision: .fp16, progressHandler: fluidProgress("跟着说"))
-        vad = try await VadManager(progressHandler: fluidProgress("有没有人说话"))
+        paraformer = try await ParaformerManager.load(precision: .fp16, progressHandler: fluidProgress("Paraformer"))
+        vad = try await VadManager(progressHandler: fluidProgress("Silero"))
         let diarizer = SortformerDiarizer()
         let models = try await SortformerModels.loadFromHuggingFace(
             config: diarizer.config,
-            progressHandler: fluidProgress("分清是谁")
+            progressHandler: fluidProgress("Sortformer")
         )
         diarizer.initialize(models: models)
         sortformer = diarizer
@@ -205,11 +205,11 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             let note: String
             switch snap.phase {
             case .listing:
-                note = "正在查看有哪些文件"
+                note = "检查文件"
             case .downloading(let done, let total):
-                note = total > 0 ? "已完成 \(done) 个，共 \(total) 个" : "正在下载"
+                note = total > 0 ? "\(done)/\(total)" : "下载中"
             case .compiling:
-                note = "第一次打开要准备一下"
+                note = "准备中"
             }
             self?.emit(ModelFetchUpdate(name: name, fraction: snap.fractionCompleted, note: note))
         }
@@ -265,7 +265,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             }
             setOverlap(!others.isEmpty, names: names)
         } catch {
-            fail("说话人分离停了。\(error.localizedDescription)")
+            fail("说话人分离已停止。")
         }
     }
 
@@ -283,7 +283,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             do {
                 result = try await vad.processStreamingChunk(chunk, state: state, returnSeconds: true)
             } catch {
-                fail("语音活动检测停了。\(error.localizedDescription)")
+                fail("语音活动检测已停止。")
                 return
             }
             stream.state = result.state
@@ -332,7 +332,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         do {
             hypothesis = try await paraformer.transcribe(audio: audio)
         } catch {
-            fail("Paraformer 停了。\(error.localizedDescription)")
+            fail("流式识别已停止。")
             return
         }
         let trimmed = hypothesis.trimmingCharacters(in: .whitespacesAndNewlines)

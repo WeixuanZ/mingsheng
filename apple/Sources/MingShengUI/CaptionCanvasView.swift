@@ -57,12 +57,12 @@ public final class CaptionViewModel: ObservableObject {
         #endif
         #if os(tvOS)
         self.fontSize = 64
-        self.statusText = "等待 iPhone 共享字幕"
-        self.hintText = "这台屏幕只显示字幕。用 iPhone 上的明声开始共享。"
+        self.statusText = "等待共享"
+        self.hintText = ""
         #else
         self.fontSize = 48
-        self.statusText = "正在下载"
-        self.hintText = "第一次要联网。下完以后，不联网也能听。"
+        self.statusText = "下载中"
+        self.hintText = ""
         #endif
         share.startListening()
         share.snapshotProvider = { [weak self] in
@@ -91,7 +91,7 @@ public final class CaptionViewModel: ObservableObject {
                         self.browserError = nil
                     } else {
                         self.browserURL = nil
-                        self.browserError = "先连上 Wi-Fi，才能把字送到别的屏幕。"
+                        self.browserError = "请连接 Wi-Fi。"
                     }
                 } else if let error {
                     self.browserError = error
@@ -109,8 +109,8 @@ public final class CaptionViewModel: ObservableObject {
         didStartEngine = true
         isPaused = false
         if !(engine is MockDinnerReplayEngine) {
-            statusText = "正在下载"
-            hintText = "第一次要联网。下完以后，不联网也能听。"
+            statusText = "下载中"
+            hintText = ""
         }
         #if os(iOS)
         UIApplication.shared.isIdleTimerDisabled = true
@@ -120,8 +120,8 @@ public final class CaptionViewModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.downloadFraction = update.fraction
-                self.statusText = "正在下载"
-                self.hintText = "\(update.name)。\(update.note)"
+                self.statusText = "下载中"
+                self.hintText = "\(update.name) \(update.note)"
             }
         }
         Task {
@@ -134,8 +134,8 @@ public final class CaptionViewModel: ObservableObject {
             } catch {
                 await MainActor.run {
                     self.downloadFraction = nil
-                    self.statusText = "还没准备好"
-                    self.hintText = (error as? LocalizedError)?.errorDescription ?? "模型没下完。请再试一次。"
+                    self.statusText = "下载失败"
+                    self.hintText = (error as? LocalizedError)?.errorDescription ?? "下载失败"
                     self.didStartEngine = false
                     #if os(iOS)
                     UIApplication.shared.isIdleTimerDisabled = false
@@ -148,7 +148,7 @@ public final class CaptionViewModel: ObservableObject {
 
     public func togglePause() {
         isPaused.toggle()
-        statusText = isPaused ? "画面停了，还在听" : (isRemoteDisplay ? "正在这块屏幕上显示" : "正在听")
+        statusText = isPaused ? "已暂停" : (isRemoteDisplay ? "显示中" : "正在听")
         if !isPaused {
             for turn in heldTurns { upsert(turn) }
             heldTurns.removeAll()
@@ -215,7 +215,7 @@ public final class CaptionViewModel: ObservableObject {
     public func beginSharePlay() async {
         shareHint = await share.beginSharePlay()
         if share.isSharing, shareHint == nil {
-            statusText = isRemoteDisplay ? "正在这块屏幕上显示" : "正在共享"
+            statusText = isRemoteDisplay ? "显示中" : "共享中"
         }
     }
 
@@ -236,7 +236,7 @@ public final class CaptionViewModel: ObservableObject {
             try browserDisplay.start()
             publishBrowserSnapshot()
         } catch {
-            browserError = "打不开。过一会儿再试。"
+            browserError = "无法打开"
         }
         #endif
     }
@@ -245,21 +245,21 @@ public final class CaptionViewModel: ObservableObject {
         isRemoteDisplay = true
         await engine.stop()
         didStartEngine = false
-        statusText = "正在这块屏幕上显示"
+        statusText = "显示中"
     }
 
     private func noteShareEnded() {
         if isRemoteDisplay {
             isRemoteDisplay = false
             #if os(tvOS)
-            statusText = "等待 iPhone 共享字幕"
+            statusText = "等待共享"
             turns = []
             #else
-            statusText = "共享已结束"
+            statusText = "已结束"
             startSessionIfNeeded()
             #endif
         } else if didStartEngine {
-            statusText = isPaused ? "画面停了，还在听" : "正在听"
+            statusText = isPaused ? "已暂停" : "正在听"
         }
     }
 
@@ -267,7 +267,7 @@ public final class CaptionViewModel: ObservableObject {
         switch message {
         case let .sessionControl(action):
             isPaused = action == "pause"
-            statusText = isPaused ? "画面停了，还在听" : (isRemoteDisplay ? "正在这块屏幕上显示" : "正在听")
+            statusText = isPaused ? "已暂停" : (isRemoteDisplay ? "显示中" : "正在听")
             if !fromShare { relay(message, fromShare: true) }
             return
         case let .reassignSpeaker(turnId, newSpeakerId):
@@ -277,11 +277,11 @@ public final class CaptionViewModel: ObservableObject {
         case let .hello(_, _, _, remoteSpeakers):
             if !remoteSpeakers.isEmpty { speakers = remoteSpeakers }
             if isRemoteDisplay {
-                statusText = "正在这块屏幕上显示"
+                statusText = "显示中"
             } else if !isPaused {
                 downloadFraction = nil
                 statusText = "正在听"
-                hintText = "请说话。灰字还没定，停一下就写成实线。点一下名字，记住是谁。"
+                hintText = ""
             }
         case let .captionUpsert(turn):
             if isPaused, !isRemoteDisplay {
@@ -409,7 +409,7 @@ public struct CaptionCanvasView: View {
             modelSheet
         }
         .confirmationDialog(
-            "删掉之后要重新下载。",
+            "删除后需重新下载。",
             isPresented: Binding(
                 get: { vm.pendingDelete != nil },
                 set: { if !$0 { vm.pendingDelete = nil } }
@@ -423,7 +423,7 @@ public struct CaptionCanvasView: View {
 
     private var emptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if vm.statusText == "正在下载" {
+            if vm.statusText == "下载中" {
                 if let fraction = vm.downloadFraction {
                     ProgressView(value: min(max(fraction, 0), 1))
                         .tint(ink)
@@ -436,8 +436,9 @@ public struct CaptionCanvasView: View {
                 .font(.system(size: verticalSizeClass == .compact ? 16 : 18))
                 .foregroundStyle(mute)
                 .fixedSize(horizontal: false, vertical: true)
-            if vm.statusText == "还没准备好" {
-                Button("再试一次") { vm.retryDownload() }
+                .opacity(vm.hintText.isEmpty ? 0 : 1)
+            if vm.statusText == "下载失败" {
+                Button("重试") { vm.retryDownload() }
                     .font(.system(size: 17, weight: .semibold))
                     .padding(.horizontal, 18)
                     .padding(.vertical, 10)
@@ -461,15 +462,15 @@ public struct CaptionCanvasView: View {
                 .foregroundStyle(ink)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            icon("textformat.size.smaller", label: "字小一点", action: vm.decreaseFont)
-            icon("textformat.size.larger", label: "字大一点", action: vm.increaseFont)
-            icon(vm.isDarkMode ? "sun.max" : "moon", label: vm.isDarkMode ? "换成浅色" : "换成深色") {
+            icon("textformat.size.smaller", label: "减小字号", action: vm.decreaseFont)
+            icon("textformat.size.larger", label: "增大字号", action: vm.increaseFont)
+            icon(vm.isDarkMode ? "sun.max" : "moon", label: vm.isDarkMode ? "浅色模式" : "深色模式") {
                 vm.isDarkMode.toggle()
             }
             icon(vm.isPaused ? "play.fill" : "pause.fill", label: vm.isPaused ? "继续" : "暂停", prominent: true, action: vm.togglePause)
             #if !os(tvOS)
-            icon("tv", label: "放到大屏幕") { vm.showBigScreen = true }
-            icon("internaldrive", label: "手机里的模型") {
+            icon("tv", label: "大屏") { vm.showBigScreen = true }
+            icon("internaldrive", label: "模型") {
                 vm.refreshModels()
                 vm.showModels = true
             }
@@ -532,21 +533,16 @@ public struct CaptionCanvasView: View {
     private var bigScreenSheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("放到大屏幕")
+                Text("大屏")
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(ink)
-                Text("字还是这么大，不是把手机画面投出去。")
-                    .font(.system(size: 18))
-                    .foregroundStyle(mute)
-                    .fixedSize(horizontal: false, vertical: true)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("一起看")
+                    Text("同播共享")
                         .font(.system(size: 22, weight: .bold))
-                    Text("用 FaceTime 接到 Apple TV、iPad 或 Mac。对方也要打开明声。")
+                    Text("FaceTime")
                         .font(.system(size: 17))
                         .foregroundStyle(mute)
-                        .fixedSize(horizontal: false, vertical: true)
                     if let shareHint = vm.shareHint {
                         Text(shareHint)
                             .font(.system(size: 16, weight: .semibold))
@@ -565,12 +561,11 @@ public struct CaptionCanvasView: View {
 
                 #if os(iOS)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("用浏览器打开")
+                    Text("浏览器")
                         .font(.system(size: 22, weight: .bold))
-                    Text("连同一个 Wi-Fi，在电脑、平板或电视的浏览器里打开下面的地址。不用安装。")
+                    Text("Wi-Fi")
                         .font(.system(size: 17))
                         .foregroundStyle(mute)
-                        .fixedSize(horizontal: false, vertical: true)
                     if let browserURL = vm.browserURL {
                         Text(browserURL)
                             .font(.system(size: 22, weight: .semibold, design: .monospaced))
@@ -580,7 +575,7 @@ public struct CaptionCanvasView: View {
                     if let browserError = vm.browserError {
                         Text(browserError).foregroundStyle(Color(hex: "#9E3600"))
                     }
-                    Button(vm.browserURL == nil ? "打开" : "关掉") {
+                    Button(vm.browserURL == nil ? "打开" : "关闭") {
                         vm.toggleBrowserDisplay()
                     }
                     .buttonStyle(.borderedProminent)
@@ -602,13 +597,9 @@ public struct CaptionCanvasView: View {
     private var modelSheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("手机里的模型")
+                Text("模型")
                     .font(.system(size: 32, weight: .bold))
                     .foregroundStyle(ink)
-                Text("存在这台手机上，不会上传。下完就可以离线用。")
-                    .font(.system(size: 17))
-                    .foregroundStyle(mute)
-                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(vm.storedModels) { model in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -616,13 +607,15 @@ public struct CaptionCanvasView: View {
                                 .font(.system(size: 20, weight: .semibold))
                                 .foregroundStyle(ink)
                             Spacer()
-                            Text(model.ready ? byteText(model.bytes) : "还没有")
+                            Text(model.ready ? byteText(model.bytes) : "未下载")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(mute)
                         }
-                        Text(model.detail)
-                            .font(.system(size: 16))
-                            .foregroundStyle(mute)
+                        if !model.detail.isEmpty {
+                            Text(model.detail)
+                                .font(.system(size: 16))
+                                .foregroundStyle(mute)
+                        }
                         if model.ready {
                             Button("删除") { vm.pendingDelete = model }
                                 .font(.system(size: 16, weight: .semibold))
@@ -635,7 +628,7 @@ public struct CaptionCanvasView: View {
                     .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
-                Button("再试一次") { vm.retryDownload() }
+                Button("重试") { vm.retryDownload() }
                     .buttonStyle(.borderedProminent)
                 #if !os(tvOS)
                 VStack(alignment: .leading, spacing: 8) {
@@ -645,18 +638,10 @@ public struct CaptionCanvasView: View {
                             if newValue != vm.lapelConnected { vm.toggleLapel() }
                         }
                     )) {
-                        Text("使用领夹麦")
+                        Text("领夹麦")
                             .font(.system(size: 18, weight: .semibold))
                     }
                     .tint(ink)
-                    Text("平时不要开。这不是手机自己的麦克风。")
-                        .font(.system(size: 16))
-                        .foregroundStyle(mute)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("只有爷爷另外戴了夹在衣领上的麦，并且这一路单独进了手机，才打开。打开后，这一路记成爷爷。手机只有一路声音时，打开了也没有变化。")
-                        .font(.system(size: 16))
-                        .foregroundStyle(mute)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -674,7 +659,8 @@ public struct CaptionCanvasView: View {
     }
 
     private func byteText(_ bytes: Int64) -> String {
-        if bytes < 1_048_576 { return "不到 1 MB" }
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1_048_576 { return String(format: "%.0f KB", Double(bytes) / 1024) }
         let mb = Double(bytes) / 1_048_576
         if mb >= 1024 { return String(format: "%.1f GB", mb / 1024) }
         return String(format: "%.0f MB", mb)

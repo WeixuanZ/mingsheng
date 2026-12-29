@@ -109,7 +109,7 @@ public final class DualChannelAudioCapture: @unchecked Sendable {
 
         let inputFormat = inputNode.outputFormat(forBus: 0)
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            throw NSError(domain: "MingShengAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "麦克风还没有准备好"])
+            throw NSError(domain: "MingShengAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "麦克风不可用"])
         }
         let inputChannels = max(1, Int(inputFormat.channelCount))
         guard let targetFormat = AVAudioFormat(
@@ -118,7 +118,7 @@ public final class DualChannelAudioCapture: @unchecked Sendable {
             channels: AVAudioChannelCount(min(2, inputChannels)),
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
-            throw NSError(domain: "MingShengAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "无法把麦克风转成 16 kHz"])
+            throw NSError(domain: "MingShengAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "麦克风不可用"])
         }
 
         inputNode.installTap(onBus: 0, bufferSize: 1600, format: inputFormat) { [weak self] buffer, _ in

@@ -120,7 +120,7 @@
       if (spk.is_frozen) {
         const tag = document.createElement('span');
         tag.className = 'choice-tag';
-        tag.textContent = '声纹已锁定';
+        tag.textContent = '固定';
         btn.appendChild(tag);
       }
       btn.addEventListener('click', () => {
@@ -177,11 +177,11 @@
         try { handleMessage(JSON.parse(msg.data)); } catch (_) {}
       });
       ws.addEventListener('close', () => {
-        if (!state.paused) setStatus('正在重新连接……');
+        if (!state.paused) setStatus('正在重新连接');
         setTimeout(connectWebSocket, 800);
       });
     } catch (_) {
-      setStatus('暂时连不上字幕');
+      setStatus('连接失败');
     }
   }
 

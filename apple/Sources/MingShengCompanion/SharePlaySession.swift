@@ -11,7 +11,7 @@ public struct CaptionShareActivity: GroupActivity {
         var metadata = GroupActivityMetadata()
         metadata.type = .generic
         metadata.title = "明声家庭字幕"
-        metadata.subtitle = "在更大的屏幕上阅读实时中文字幕"
+        metadata.subtitle = "实时字幕"
         return metadata
     }
 
@@ -69,13 +69,13 @@ public final class SharePlayCoordinator: ObservableObject {
                 return nil
             } catch {
                 if session == nil { wantsHost = false }
-                let message = "没能开始共享。请先登录 Apple 账户，再用 FaceTime 邀请 Apple TV、iPad 或 Mac。"
+                let message = "无法开始同播共享。"
                 lastError = message
                 return message
             }
         case .activationDisabled:
             if session == nil { wantsHost = false }
-            let message = "这台设备现在不能用 SharePlay。可以改用同一 Wi-Fi 上的浏览器大屏。"
+            let message = "不支持同播共享。"
             lastError = message
             return message
         case .cancelled:

@@ -52,13 +52,13 @@ public enum ModelMirror {
         }
         let text = error.localizedDescription.lowercased()
         if text.contains("429") || text.contains("rate limit") {
-            return "官网暂时不让下了。镜像也没下完，过几分钟再试。"
+            return "请稍后再试"
         }
         if text.contains("network") || text.contains("offline") || text.contains("timed out")
             || text.contains("internet") || text.contains("连接") {
-            return "网络不通。连上 Wi-Fi 后再试。"
+            return "请检查网络"
         }
-        return "模型没下完。请再试一次。"
+        return "下载失败"
     }
 
     /// Called while the Qwen files themselves are transferring.
@@ -74,8 +74,8 @@ public enum ModelMirror {
         var rows = [
             StoredModel(
                 id: "qwen",
-                title: "听写",
-                detail: "把这句话写成字",
+                title: "Qwen3-ASR",
+                detail: "听写",
                 bytes: qwenReady ? (qwenURL.map { byteSize(of: $0) } ?? 0) : 0,
                 ready: qwenReady
             )
@@ -119,7 +119,7 @@ public enum ModelMirror {
         let needed = files.filter { $0.type == "file" }
         let total = max(needed.count, 1)
         for (index, file) in needed.enumerated() {
-            onQwenProgress?(Double(index) / Double(total), "第 \(index + 1) 个，共 \(needed.count) 个")
+            onQwenProgress?(Double(index) / Double(total), "\(index + 1)/\(needed.count)")
             let dest = root.appendingPathComponent(file.path)
             if alreadyHave(dest, size: file.size) { continue }
             try FileManager.default.createDirectory(
@@ -128,14 +128,14 @@ public enum ModelMirror {
             )
             try await download(repo: repo, path: file.path, to: dest, expectedSize: file.size)
         }
-        onQwenProgress?(1, "文件已经到了")
+        onQwenProgress?(1, "已下载")
         let config = root.appendingPathComponent("config.json")
         guard FileManager.default.fileExists(atPath: config.path) else {
-            throw ModelSpeechError.modelsUnavailable("听写模型不完整，请重新下载。")
+            throw ModelSpeechError.modelsUnavailable("下载未完成")
         }
         let contents = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         guard contents.contains(where: { $0.pathExtension == "safetensors" }) else {
-            throw ModelSpeechError.modelsUnavailable("听写模型的权重没下完。")
+            throw ModelSpeechError.modelsUnavailable("下载未完成")
         }
         try Data("ok".utf8).write(to: marker)
         return root
@@ -201,14 +201,14 @@ public enum ModelMirror {
 
     private static func list(repo: String, host: String) async throws -> [TreeEntry] {
         guard let url = URL(string: "\(host)/api/models/\(repo)/tree/main?recursive=true") else {
-            throw ModelSpeechError.modelsUnavailable("模型地址无效。")
+            throw ModelSpeechError.modelsUnavailable("地址无效")
         }
         let (data, response) = try await session.data(from: url)
         try check(response, what: "模型目录")
         do {
             return try JSONDecoder().decode([TreeEntry].self, from: data)
         } catch {
-            throw ModelSpeechError.modelsUnavailable("模型目录读不了。\(error.localizedDescription)")
+            throw ModelSpeechError.modelsUnavailable("无法读取")
         }
     }
 
@@ -232,13 +232,13 @@ public enum ModelMirror {
     ) async throws {
         let escaped = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
         guard let url = URL(string: "\(host)/\(repo)/resolve/main/\(escaped)") else {
-            throw ModelSpeechError.modelsUnavailable("\(path) 的地址无效。")
+            throw ModelSpeechError.modelsUnavailable("地址无效")
         }
         let (temp, response) = try await session.download(from: url)
         try check(response, what: path)
         if let expectedSize, byteCount(at: temp) != Int64(expectedSize) {
             try? FileManager.default.removeItem(at: temp)
-            throw ModelSpeechError.modelsUnavailable("\(path) 没下完。")
+            throw ModelSpeechError.modelsUnavailable("下载未完成")
         }
         if FileManager.default.fileExists(atPath: dest.path) {
             try FileManager.default.removeItem(at: dest)
@@ -263,9 +263,9 @@ public enum ModelMirror {
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             if code == 429 {
-                throw ModelSpeechError.modelsUnavailable("下载次数暂时用完了。过几分钟再试。")
+                throw ModelSpeechError.modelsUnavailable("请稍后再试")
             }
-            throw ModelSpeechError.modelsUnavailable("下载失败了。请再试一次。")
+            throw ModelSpeechError.modelsUnavailable("下载失败")
         }
     }
 
@@ -281,9 +281,9 @@ public enum ModelMirror {
     }
 
     private static let fluidFolders = [
-        FluidFolder(id: "paraformer", title: "跟着说", detail: "话还没说完，先把字放出来", folder: "paraformer-large-zh-coreml"),
-        FluidFolder(id: "vad", title: "有没有人说话", detail: "没人说话的时候不往外写", folder: "silero-vad-coreml"),
-        FluidFolder(id: "sortformer", title: "分清是谁", detail: "把不同的人分开", folder: "sortformer"),
+        FluidFolder(id: "paraformer", title: "Paraformer", detail: "流式识别", folder: "paraformer-large-zh-coreml"),
+        FluidFolder(id: "vad", title: "Silero", detail: "语音活动检测", folder: "silero-vad-coreml"),
+        FluidFolder(id: "sortformer", title: "Sortformer", detail: "说话人分离", folder: "sortformer"),
     ]
 
     private static func qwenRepo(for tier: HardwareTier) -> String {
@@ -327,7 +327,7 @@ public enum ModelMirror {
 
     private static func supportRoot() throws -> URL {
         guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            throw ModelSpeechError.modelsUnavailable("这台设备没有可以存放模型的目录。")
+            throw ModelSpeechError.modelsUnavailable("没有存储位置")
         }
         return base.appendingPathComponent("mingsheng-models", isDirectory: true)
     }
