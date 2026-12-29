@@ -158,9 +158,6 @@ public final class CaptionViewModel: ObservableObject {
     public func toggleLapel() {
         lapelConnected.toggle()
         engine.setLapelConnected(lapelConnected)
-        hintText = lapelConnected
-            ? "领夹麦开了。第二路声音记成爷爷。手机只有一路麦时，这个开关没用。"
-            : "领夹麦关了。大家的声音一起听。点一下名字，就记住这一路是谁。"
     }
 
     public func increaseFont() { fontSize = min(72, fontSize + 4) }
@@ -339,6 +336,7 @@ public final class CaptionViewModel: ObservableObject {
 /// Full-screen caption canvas for iPhone, Apple Silicon Mac, and Apple TV.
 public struct CaptionCanvasView: View {
     @StateObject private var vm: CaptionViewModel
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @MainActor
     public init(viewModel: CaptionViewModel? = nil) {
@@ -370,7 +368,7 @@ public struct CaptionCanvasView: View {
                             Color.clear.frame(height: 96).id("bottom-anchor")
                         }
                         .padding(.horizontal, 20)
-                        .padding(.vertical, 22)
+                        .padding(.vertical, verticalSizeClass == .compact ? 8 : 20)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .simultaneousGesture(DragGesture(minimumDistance: 24).onChanged { _ in
@@ -424,11 +422,7 @@ public struct CaptionCanvasView: View {
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(vm.statusText)
-                .font(.system(size: 32, weight: .semibold))
-                .foregroundStyle(ink)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 12) {
             if vm.statusText == "正在下载" {
                 if let fraction = vm.downloadFraction {
                     ProgressView(value: min(max(fraction, 0), 1))
@@ -439,79 +433,68 @@ public struct CaptionCanvasView: View {
                 }
             }
             Text(vm.hintText)
-                .font(.system(size: 18))
+                .font(.system(size: verticalSizeClass == .compact ? 16 : 18))
                 .foregroundStyle(mute)
                 .fixedSize(horizontal: false, vertical: true)
             if vm.statusText == "还没准备好" {
                 Button("再试一次") { vm.retryDownload() }
-                    .font(.system(size: 18, weight: .semibold))
-                    .padding(.horizontal, 22)
-                    .padding(.vertical, 12)
+                    .font(.system(size: 17, weight: .semibold))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
                     .foregroundStyle(surface)
                     .background(ink)
                     .clipShape(Capsule())
                     .buttonStyle(.plain)
             }
         }
-        .padding(.top, 12)
+        .padding(.top, verticalSizeClass == .compact ? 4 : 8)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var topBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("明声")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(ink)
-                Circle()
-                    .fill(vm.isPaused ? Color(hex: "#F5B841") : Color(hex: "#5ED4B3"))
-                    .frame(width: 8, height: 8)
-                Text(vm.statusText)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(mute)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
+        HStack(spacing: 8) {
+            Circle()
+                .fill(vm.isPaused ? Color(hex: "#F5B841") : Color(hex: "#5ED4B3"))
+                .frame(width: 8, height: 8)
+            Text(vm.statusText)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            icon("textformat.size.smaller", label: "字小一点", action: vm.decreaseFont)
+            icon("textformat.size.larger", label: "字大一点", action: vm.increaseFont)
+            icon(vm.isDarkMode ? "sun.max" : "moon", label: vm.isDarkMode ? "换成浅色" : "换成深色") {
+                vm.isDarkMode.toggle()
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    control("A−", action: vm.decreaseFont)
-                    Text("\(Int(vm.fontSize))")
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(mute)
-                        .frame(minWidth: 28)
-                    control("A+", action: vm.increaseFont)
-                    control(vm.isDarkMode ? "浅色" : "深色") { vm.isDarkMode.toggle() }
-                    #if !os(tvOS)
-                    control(vm.lapelConnected ? "领夹开" : "领夹", prominent: vm.lapelConnected, action: vm.toggleLapel)
-                    control("模型") {
-                        vm.refreshModels()
-                        vm.showModels = true
-                    }
-                    #endif
-                    control(vm.isPaused ? "继续" : "暂停", prominent: true, action: vm.togglePause)
-                    #if !os(tvOS)
-                    control("大屏") { vm.showBigScreen = true }
-                    #endif
-                }
+            icon(vm.isPaused ? "play.fill" : "pause.fill", label: vm.isPaused ? "继续" : "暂停", prominent: true, action: vm.togglePause)
+            #if !os(tvOS)
+            icon("tv", label: "放到大屏幕") { vm.showBigScreen = true }
+            icon("internaldrive", label: "手机里的模型") {
+                vm.refreshModels()
+                vm.showModels = true
             }
+            #endif
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, verticalSizeClass == .compact ? 4 : 8)
     }
 
-    private func control(_ title: String, prominent: Bool = false, action: @escaping () -> Void) -> some View {
+    private func icon(
+        _ system: String,
+        label: String,
+        prominent: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 16, weight: .semibold))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+            Image(systemName: system)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 34, height: 34)
                 .foregroundStyle(prominent ? surface : ink)
-                .background(prominent ? ink : Color.clear)
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(mute.opacity(prominent ? 0 : 0.45), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .background(prominent ? ink : Color.clear, in: Circle())
+                .overlay(Circle().stroke(mute.opacity(prominent ? 0 : 0.35), lineWidth: 1))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private func reassignSheet(_ turn: CaptionTurn) -> some View {
@@ -654,6 +637,32 @@ public struct CaptionCanvasView: View {
                 }
                 Button("再试一次") { vm.retryDownload() }
                     .buttonStyle(.borderedProminent)
+                #if !os(tvOS)
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(isOn: Binding(
+                        get: { vm.lapelConnected },
+                        set: { newValue in
+                            if newValue != vm.lapelConnected { vm.toggleLapel() }
+                        }
+                    )) {
+                        Text("使用领夹麦")
+                            .font(.system(size: 18, weight: .semibold))
+                    }
+                    .tint(ink)
+                    Text("平时不要开。这不是手机自己的麦克风。")
+                        .font(.system(size: 16))
+                        .foregroundStyle(mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("只有爷爷另外戴了夹在衣领上的麦，并且这一路单独进了手机，才打开。打开后，这一路记成爷爷。手机只有一路声音时，打开了也没有变化。")
+                        .font(.system(size: 16))
+                        .foregroundStyle(mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                #endif
                 Button("完成") { vm.showModels = false }
                     .font(.system(size: 18, weight: .semibold))
             }

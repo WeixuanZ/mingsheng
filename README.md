@@ -31,7 +31,7 @@ Pausing holds the phone screen so you can read. Listening continues, and a brows
 
 This is not Apple's speech recognizer.
 
-A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone listens on one mixed microphone. **领夹** is off until you turn it on. When it is on, and the device really has a second channel, that channel is 爷爷 and uses the merged Whisper folder in Documents/`grandpa-lora`. A normal stereo microphone stays mixed into the one table. If the folder is absent, the lapel channel uses Qwen3-ASR and is still labeled 爷爷.
+A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone listens on one mixed microphone. The lapel switch is inside **模型**, and it stays off. It is only for a second microphone clipped to one person. The phone's own microphone is a single mix, so turning the switch on does nothing. When a real second channel is present, that channel is 爷爷 and uses the merged Whisper folder in Documents/`grandpa-lora`. If the folder is absent, that channel still uses Qwen3-ASR and is still labeled 爷爷.
 
 ## What runs where
 
