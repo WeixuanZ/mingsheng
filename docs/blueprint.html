@@ -1,0 +1,1432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Real-Time Multi-Speaker Chinese Captioning on Apple Silicon — Product &amp; Engineering Blueprint</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    /* Utilitarian + Engineering/Assistive Product Blueprint · Answer-first compact hero with emphasis metric · Verdict → ASR Model Matrix → Unclear-speech adaptation → Multi-Speaker Diarization & Acoustic Setup → Apple Silicon Architecture & App Stack → Full-Screen Elderly UI Specimen → Phased Validation Roadmap → Sources · Space Grotesk + Inter + JetBrains Mono + Noto Sans SC · Crisp White #FFFFFF + Cobalt #1D4ED8/#1E3A8A + Teal #0D9488/#115E59 (plus 1 full-bleed #141619 UI specimen band) · 0px image radius · Single emphasis metric (< 600 ms / 1.1 s) · Signature element: Full-bleed live CJK WCAG AAA UI specimen band · Charts: Grouped Horizontal Bar (CER), 3-Lane Heterogeneous Compute Flow Diagram, Stacked Latency Budget Timeline (ms) */
+
+    :root {
+      --paper: #FFFFFF;
+      --ink: #111827;
+      --ink2: #374151;
+      --mute: #4B5563;
+      --hair: #D1D5DB;
+      --accent: #1D4ED8;
+      --accent-text: #1E3A8A;
+      --accent-2: #0D9488;
+      --accent-2-text: #115E59;
+      --pad-x: clamp(24px, 8.5vw, 108px);
+      --font-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      --font-cjk: 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      background: var(--paper);
+      color: var(--ink);
+      font-family: var(--font-body);
+      font-size: 16px;
+      line-height: 1.62;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      margin: 0;
+      padding: 64px var(--pad-x) 88px;
+      background: var(--paper);
+      color: var(--ink);
+    }
+
+    main {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 24px;
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    main > * {
+      grid-column: 1 / -1;
+    }
+
+    /* Typography */
+    h1, h2, h3 {
+      font-family: var(--font-display);
+      color: var(--ink);
+      margin: 0;
+      text-wrap: pretty;
+    }
+
+    h1 {
+      font-size: clamp(34px, 3.8vw, 46px);
+      font-weight: 700;
+      line-height: 1.12;
+      letter-spacing: -0.025em;
+    }
+
+    h2 {
+      font-size: clamp(24px, 2.6vw, 31px);
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      margin-bottom: 18px;
+    }
+
+    h3 {
+      font-size: 19px;
+      font-weight: 600;
+      line-height: 1.3;
+      margin-bottom: 8px;
+    }
+
+    p {
+      margin: 0 0 15px;
+      color: var(--ink2);
+      font-size: 16px;
+      line-height: 1.65;
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+
+    .measure {
+      max-width: 68ch;
+    }
+
+    strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    a {
+      color: var(--accent-text);
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      color: var(--accent);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.875em;
+      color: var(--ink);
+      background: #F3F4F6;
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+
+    /* Hero: Answer-first Utilitarian Split */
+    .hero {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 24px;
+      row-gap: 24px;
+      align-items: end;
+      padding-bottom: 36px;
+      border-bottom: 2px solid var(--ink);
+    }
+
+    .hero-main {
+      grid-column: 1 / 8;
+    }
+
+    .deck {
+      margin-top: 16px;
+      font-size: 18px;
+      line-height: 1.55;
+      color: var(--ink2);
+      max-width: 60ch;
+    }
+
+    .hero-metric {
+      grid-column: 8 / 13;
+      border-left: 3px solid var(--accent);
+      padding-left: 20px;
+      padding-bottom: 4px;
+    }
+
+    .hero-numeral {
+      font-family: var(--font-display);
+      font-size: clamp(30px, 3.1vw, 42px);
+      font-weight: 700;
+      line-height: 1.05;
+      letter-spacing: -0.025em;
+      color: var(--accent-text);
+    }
+
+    .hero-metric-sub {
+      margin-top: 8px;
+      font-size: 14px;
+      line-height: 1.45;
+      color: var(--mute);
+    }
+
+    /* Sections */
+    .sec-s {
+      margin-top: 64px;
+    }
+
+    .sec-rule {
+      padding-top: 28px;
+      border-top: 1px solid var(--hair);
+    }
+
+    /* Verdict / Architecture Strip (Open Multi-Column, 0 cards) */
+    .verdict-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 28px;
+    }
+
+    .verdict-col {
+      border-top: 2px solid var(--ink);
+      padding-top: 14px;
+    }
+
+    .verdict-col.accent-top {
+      border-top-color: var(--accent);
+    }
+
+    .verdict-col.teal-top {
+      border-top-color: var(--accent-2);
+    }
+
+    .verdict-val {
+      font-family: var(--font-display);
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--ink);
+      line-height: 1.25;
+      margin-bottom: 6px;
+    }
+
+    .verdict-col p {
+      font-size: 14px;
+      line-height: 1.52;
+      color: var(--mute);
+    }
+
+    /* Asymmetric Split (Heading/Summary Left, Prose/Data Right) */
+    .split-4-8 {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      column-gap: 24px;
+      row-gap: 20px;
+    }
+
+    .split-left {
+      grid-column: 1 / 5;
+    }
+
+    .split-right {
+      grid-column: 5 / 13;
+    }
+
+    /* 2-Column & 3-Column Open Lists */
+    .cols-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 28px 36px;
+      margin-top: 20px;
+    }
+
+    .cols-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px 28px;
+      margin-top: 20px;
+    }
+
+    .col-item {
+      border-top: 1px solid var(--hair);
+      padding-top: 14px;
+    }
+
+    /* Clean Lists */
+    ul.clean-list, ol.clean-list {
+      margin: 12px 0 0;
+      padding-left: 20px;
+      color: var(--ink2);
+    }
+
+    ul.clean-list li, ol.clean-list li {
+      margin-bottom: 10px;
+      line-height: 1.58;
+    }
+
+    /* Open Tables (max 3 per report) */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin-top: 20px;
+      margin-bottom: 8px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+      line-height: 1.48;
+      text-align: left;
+    }
+
+    thead th {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink);
+      border-top: 2px solid var(--ink);
+      border-bottom: 1px solid var(--ink);
+      padding: 10px 12px 10px 0;
+      vertical-align: bottom;
+    }
+
+    tbody td {
+      padding: 11px 12px 11px 0;
+      border-bottom: 1px solid var(--hair);
+      color: var(--ink2);
+      vertical-align: top;
+    }
+
+    tbody tr.highlight-row td:first-child {
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    td.num {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      white-space: nowrap;
+      color: var(--ink);
+    }
+
+    /* Figures & Inline SVGs */
+    figure {
+      margin: 28px 0 0;
+      padding: 0;
+    }
+
+    .fig-title {
+      font-family: var(--font-display);
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: var(--ink);
+      margin: 0 0 12px;
+    }
+
+    figcaption {
+      margin-top: 10px;
+      font-size: 13px;
+      line-height: 1.48;
+      color: var(--mute);
+    }
+
+    svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+
+    /* Zero-JS SVG Hover Delight */
+    .svg-chart .bar-group {
+      transition: opacity 0.15s ease;
+    }
+    .svg-chart:hover .bar-group {
+      opacity: 0.42;
+    }
+    .svg-chart .bar-group:hover {
+      opacity: 1;
+    }
+
+    /* Pull Quote / Key Engineering Principle */
+    blockquote.callout {
+      margin: 32px 0;
+      padding: 4px 0 4px 24px;
+      border-left: 3px solid var(--accent-2);
+      font-family: var(--font-display);
+      font-size: clamp(20px, 2.2vw, 25px);
+      font-weight: 500;
+      line-height: 1.38;
+      color: var(--ink);
+      max-width: 48ch;
+    }
+
+    blockquote.callout cite {
+      display: block;
+      margin-top: 10px;
+      font-family: var(--font-body);
+      font-style: normal;
+      font-size: 14px;
+      color: var(--mute);
+    }
+
+    /* Signature Element: Full-Bleed Dark-Mode CJK UI Specimen Band (1 full-bleed band max) */
+    .ui-band {
+      grid-column: 1 / -1;
+      margin-inline: calc(-1 * var(--pad-x));
+      padding: 52px var(--pad-x) 56px;
+      background: #141619;
+      color: #F2EFE9;
+      margin-top: 64px;
+    }
+
+    .ui-band-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+    }
+
+    .ui-band h2 {
+      color: #F2EFE9;
+      margin-bottom: 10px;
+    }
+
+    .ui-band-intro {
+      color: #A8B0BA;
+      max-width: 66ch;
+      margin-bottom: 28px;
+      font-size: 15px;
+    }
+
+    .ui-viewport {
+      border-top: 1px solid #2D333B;
+      border-bottom: 1px solid #2D333B;
+      padding: 28px 0 24px;
+      font-family: var(--font-cjk);
+    }
+
+    .ui-topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid #252A30;
+      margin-bottom: 24px;
+      font-family: var(--font-body);
+      font-size: 14px;
+      color: #A8B0BA;
+    }
+
+    .ui-status {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: #5ED4B3;
+      font-weight: 600;
+    }
+
+    .ui-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #5ED4B3;
+      display: inline-block;
+    }
+
+    .ui-controls {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-family: var(--font-cjk);
+      font-size: 15px;
+      color: #F2EFE9;
+    }
+
+    .ui-ctrl-pill {
+      padding: 4px 12px;
+      border: 1px solid #4B5563;
+      border-radius: 6px;
+      color: #F2EFE9;
+      font-weight: 500;
+    }
+
+    .caption-stream {
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .turn-row {
+      display: grid;
+      grid-template-columns: 112px minmax(0, 1fr);
+      gap: 16px;
+      align-items: baseline;
+      padding-left: 16px;
+      border-left: 5px solid #F2EFE9;
+    }
+
+    .turn-row.spk-grandpa { border-left-color: #F2EFE9; }
+    .turn-row.spk-mom     { border-left-color: #F5B841; }
+    .turn-row.spk-son     { border-left-color: #7CC6FE; }
+    .turn-row.spk-daughter{ border-left-color: #5ED4B3; }
+    .turn-row.spk-overlap { border-left-color: #FFA07A; }
+
+    .turn-name {
+      font-family: var(--font-cjk);
+      font-size: 18px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .turn-text {
+      font-family: var(--font-cjk);
+      font-size: clamp(22px, 2.5vw, 32px);
+      font-weight: 500;
+      line-height: 1.55;
+      letter-spacing: 0.01em;
+    }
+
+    .spk-grandpa .turn-name, .spk-grandpa .turn-text { color: #F2EFE9; }
+    .spk-mom .turn-name,     .spk-mom .turn-text     { color: #F5B841; }
+    .spk-son .turn-name,     .spk-son .turn-text     { color: #7CC6FE; }
+    .spk-daughter .turn-name,.spk-daughter .turn-text{ color: #5ED4B3; }
+    .spk-overlap .turn-name, .spk-overlap .turn-text { color: #FFA07A; }
+
+    .turn-tentative {
+      color: #A8B0BA;
+      font-weight: 400;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      text-underline-offset: 6px;
+    }
+
+    .overlap-note {
+      display: inline-block;
+      margin-left: 10px;
+      font-family: var(--font-body);
+      font-size: 13px;
+      font-weight: 600;
+      color: #FFA07A;
+      vertical-align: middle;
+    }
+
+    .palette-strip {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 28px;
+    }
+
+    .swatch-col {
+      border-top: 4px solid #F2EFE9;
+      padding-top: 10px;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #A8B0BA;
+    }
+
+    .swatch-col strong {
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: #F2EFE9;
+      margin-bottom: 2px;
+    }
+
+    /* Roadmap Timeline Strip */
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 24px;
+      margin-top: 20px;
+    }
+
+    .phase-col {
+      border-top: 2px solid var(--accent);
+      padding-top: 14px;
+    }
+
+    .phase-time {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent-text);
+      margin-bottom: 6px;
+    }
+
+    .phase-col h3 {
+      font-size: 17px;
+      margin-bottom: 8px;
+    }
+
+    .phase-col ul {
+      margin: 0;
+      padding-left: 17px;
+      font-size: 14px;
+      color: var(--ink2);
+    }
+
+    .phase-col li {
+      margin-bottom: 6px;
+      line-height: 1.48;
+    }
+
+    /* Sources */
+    ol.sources-list {
+      columns: 2;
+      column-gap: 36px;
+      margin: 14px 0 0;
+      padding-left: 22px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--mute);
+    }
+
+    ol.sources-list li {
+      margin-bottom: 8px;
+      break-inside: avoid;
+    }
+
+    /* Responsive (screen only, so A4 print preserves multi-column geometry) */
+    @media screen and (max-width: 960px) {
+      .hero-main, .hero-metric, .split-left, .split-right {
+        grid-column: 1 / -1;
+      }
+      .hero-metric {
+        border-left: 3px solid var(--accent);
+        padding-left: 16px;
+      }
+      .verdict-strip, .roadmap-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .cols-3, .palette-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      ol.sources-list {
+        columns: 1;
+      }
+    }
+
+    @media screen and (max-width: 640px) {
+      .verdict-strip, .roadmap-grid, .cols-2, .cols-3, .palette-strip {
+        grid-template-columns: 1fr;
+      }
+      .turn-row {
+        grid-template-columns: 1fr;
+        gap: 4px;
+      }
+    }
+
+    @media print {
+      @page { size: A4; margin: 12mm 8mm; background: var(--paper, #fff); }
+      :root { --pad-x: 4mm; }
+      html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body { margin: 0 !important; padding: 0 var(--pad-x) !important; }
+      *:not(.img-wrap) { overflow: visible !important; }
+      * { white-space: normal !important; }
+      section, .sec, .sec-s { margin-top: 32px !important; }
+      table { display: table !important; width: 100% !important; max-width: 100% !important; table-layout: auto !important; border-collapse: collapse; font-size: 12px; }
+      thead { display: table-header-group; }
+      tfoot { display: table-row-group; }
+      th, td { overflow-wrap: break-word; padding: 6px 8px !important; }
+      img, svg { max-width: 100% !important; max-height: 185mm; height: auto; }
+      pre, code { white-space: pre-wrap !important; overflow-wrap: break-word; }
+      tr, li, dt, dd, img, svg, figure, blockquote, pre, article, section > div > div, section > div:has(> h2:last-child, > h3:last-child), .verdict-strip, .roadmap-grid, .palette-strip, .turn-row { break-inside: avoid; }
+      h1, h2, h3, h4, h5, h6, dt, :first-child:has(+ h2, + h3, + h4) { break-after: avoid; break-inside: avoid; }
+      p { orphans: 3; widows: 3; }
+      main > :last-child, section:last-child, ol:last-child, ul:last-child, li:last-child { margin-bottom: 0 !important; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+
+    <!-- HERO: Answer-First Blueprint -->
+    <header class="hero">
+      <div class="hero-main">
+        <h1>On-device Chinese live captions for hearing difficulty and unclear speech</h1>
+        <p class="deck">
+          A December 2026 engineering blueprint for a SwiftUI app on iPhone, iPad, and Apple Silicon Mac. An iPhone can optionally show the same captions on any browser on the local network, or over SharePlay on an Apple TV, iPad, or Mac. The large screen renders full-size type, not a mirror of the phone. On-device ANE diarization, dual-speed Chinese ASR, and a WCAG AAA CJK interface.
+        </p>
+      </div>
+      <div class="hero-metric">
+        <div class="hero-numeral">&lt; 600 ms / 1.1 s</div>
+        <div class="hero-metric-sub">
+          Live tentative preview latency vs. speaker-attributed locked text on Apple Silicon (16–32 GB unified memory), running 100% locally offline.
+        </div>
+      </div>
+    </header>
+
+    <!-- SECTION 1: Executive Verdict & Core Architecture Choices -->
+    <section class="sec-s">
+      <h2>Native SwiftUI Splits Diarization onto ANE and Chinese ASR onto GPU</h2>
+      <p class="measure">
+        For a family member who has trouble hearing, and whose speech is hard to understand, full-screen live Chinese captions across 2–6 overlapping speakers matter more than a web stack. A <strong>native SwiftUI app</strong> on iPhone or Apple Silicon beats Electron. Native <code>AVAudioEngine</code> provides deterministic hardware acoustic echo cancellation (AEC) and multi-channel USB microphone routing, while unified memory lets you partition compute across silicon blocks so live inference never starves the 120 Hz ProMotion UI.
+      </p>
+      <p class="measure">
+        The single biggest architectural insight from late-2026 benchmarks is <strong>not</strong> to run a single monolithic model. Instead, pair an <strong>Apple Neural Engine (Core ML)</strong> diarization pipeline (<code>FluidAudio</code> running <code>Silero VAD v6</code> + <code>LS-EEND</code> or <code>Sortformer v2.1</code> + <code>CAM++</code> Mandarin voiceprints) with a <strong>dual-speed Chinese ASR engine</strong> (<code>Paraformer-zh-streaming</code> or <code>Qwen3-ASR-0.6B</code> for instant preview; <code>Qwen3-ASR-1.7B</code> 8-bit MLX for high-accuracy, zero-hallucination finalized turns), plus a dedicated personal LoRA track and Channel-2 lapel microphone for Grandpa's soft, unclear speech.
+      </p>
+
+      <div class="verdict-strip">
+        <div class="verdict-col accent-top">
+          <div class="verdict-val">Native SwiftUI + IPC Dev Hook</div>
+          <p>Production single binary via <code>mlx-audio-swift</code> + <code>FluidAudio</code>; optional Unix-socket toggle to Python <code>mlx-audio</code> for rapid LoRA &amp; model testing.</p>
+        </div>
+        <div class="verdict-col teal-top">
+          <div class="verdict-val">Qwen3-ASR-1.7B + Paraformer</div>
+          <p><code>Paraformer</code> (RTF 0.008) streams 600 ms previews; <code>Qwen3-ASR-1.7B</code> (RTF 0.11, 22 dialects, 0/10 silence hallucinations) locks clean text.</p>
+        </div>
+        <div class="verdict-col">
+          <div class="verdict-val">LS-EEND / Sortformer + CAM++</div>
+          <p>True multi-label overlap diarization on ANE (up to 10 speakers in <code>LS-EEND</code>), bound to enrolled family names on clean &ge; 3 s anchors.</p>
+        </div>
+        <div class="verdict-col">
+          <div class="verdict-val">Omni USB Mic + Grandpa Lapel</div>
+          <p>Jabra Speak2 75 (full-duplex + Voice Level Normalization) on Ch 1 + wireless lapel on Ch 2 eliminates ~99% of Grandpa diarization errors.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2: Chinese ASR Model Validation -->
+    <section class="sec-s sec-rule">
+      <h2>Chinese-Native Open-Weight Models Cut Meeting Error Rates 3–4× Over Stock Whisper</h2>
+      <p class="measure">
+        General-purpose Whisper checkpoints degrade sharply in multi-speaker Mandarin rooms: stock <code>Whisper-large-v3-turbo</code> hits <strong>20.31% CER</strong> on WenetSpeech-Meeting and <strong>37.32%</strong> on HKUST conversational speech, while hallucinating on 9 of 10 silence/noise clips (<a href="https://huggingface.co/BELLE-2/Belle-whisper-large-v3-turbo-zh" target="_blank" rel="noopener noreferrer">BELLE-2 Benchmark</a>; <a href="https://dawsonwang.com/day/269" target="_blank" rel="noopener noreferrer">Dawson Wang M1 Pro Audit</a>). By contrast, 2026 Chinese-first open-weight models—led by <strong>Qwen3-ASR-1.7B</strong> (Jan 2026, Apache-2.0) and <strong>FireRedASR2-AED</strong> (Feb 2026, Apache-2.0)—deliver <strong>4.5–5.9% meeting CER</strong> with <strong>0/10 silence hallucinations</strong>.
+      </p>
+
+      <figure>
+        <div class="fig-title">Chinese-native models cut WenetSpeech-Meeting CER by 3–4× over stock Whisper Turbo</div>
+        <svg class="svg-chart" viewBox="0 0 700 390" role="img" aria-label="Horizontal grouped bar chart comparing WenetSpeech-Meeting and AISHELL-1 Character Error Rates across seven open-weight Chinese ASR models">
+          <!-- Legend -->
+          <rect x="200" y="10" width="14" height="10" fill="#1D4ED8" rx="2" />
+          <text x="220" y="20" font-family="Inter, sans-serif" font-size="13" fill="#374151">WenetSpeech-Meeting CER (%)</text>
+          <rect x="435" y="10" width="14" height="10" fill="#0D9488" rx="2" />
+          <text x="455" y="20" font-family="Inter, sans-serif" font-size="13" fill="#374151">AISHELL-1 Clean CER (%)</text>
+
+          <!-- Vertical Gridlines (0% to 22%, scale: x = 200 + val * 19.5) -->
+          <line x1="200" y1="36" x2="200" y2="346" stroke="#111827" stroke-width="1" />
+          <line x1="297.5" y1="36" x2="297.5" y2="346" stroke="#E5E7EB" stroke-width="1" />
+          <line x1="395" y1="36" x2="395" y2="346" stroke="#E5E7EB" stroke-width="1" />
+          <line x1="492.5" y1="36" x2="492.5" y2="346" stroke="#E5E7EB" stroke-width="1" />
+          <line x1="590" y1="36" x2="590" y2="346" stroke="#E5E7EB" stroke-width="1" />
+
+          <!-- X-axis ticks -->
+          <text x="200" y="366" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">0%</text>
+          <text x="297.5" y="366" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">5%</text>
+          <text x="395" y="366" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">10%</text>
+          <text x="492.5" y="366" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">15%</text>
+          <text x="590" y="366" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">20%</text>
+          <text x="415" y="386" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" fill="#4B5563">Character Error Rate (lower is better)</text>
+
+          <!-- Row 1: FireRedASR2-LLM (4.32 / 0.64) -->
+          <g class="bar-group">
+            <title>FireRedASR2-LLM: 4.32% WenetSpeech-Meeting, 0.64% AISHELL-1 (8.3B, server-class RAM)</title>
+            <text x="190" y="61" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="500" fill="#111827">FireRedASR2-LLM</text>
+            <rect x="200" y="45" width="84.2" height="13" fill="#1D4ED8" rx="2" />
+            <text x="291" y="56" font-family="JetBrains Mono, monospace" font-size="13" fill="#1E3A8A">4.32%</text>
+            <rect x="200" y="61" width="12.5" height="10" fill="#0D9488" rx="2" />
+            <text x="219" y="70" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">0.64%</text>
+          </g>
+
+          <!-- Row 2: FireRedASR2-AED (4.53 / 0.57) -->
+          <g class="bar-group">
+            <title>FireRedASR2-AED: 4.53% WenetSpeech-Meeting, 0.57% AISHELL-1 (9.2 GiB MPS peak)</title>
+            <text x="190" y="105" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="500" fill="#111827">FireRedASR2-AED</text>
+            <rect x="200" y="89" width="88.3" height="13" fill="#1D4ED8" rx="2" />
+            <text x="295" y="100" font-family="JetBrains Mono, monospace" font-size="13" fill="#1E3A8A">4.53%</text>
+            <rect x="200" y="105" width="11.1" height="10" fill="#0D9488" rx="2" />
+            <text x="218" y="114" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">0.57%</text>
+          </g>
+
+          <!-- Row 3: Qwen3-ASR-1.7B (5.88 / 1.48) - Recommended -->
+          <g class="bar-group">
+            <title>Qwen3-ASR-1.7B (Recommended): 5.88% WenetSpeech-Meeting, 1.48% AISHELL-1, 0.11 RTF MLX 8-bit</title>
+            <text x="190" y="149" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="700" fill="#1E3A8A">Qwen3-ASR-1.7B *</text>
+            <rect x="200" y="133" width="114.7" height="13" fill="#1D4ED8" rx="2" />
+            <text x="322" y="144" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600" fill="#1E3A8A">5.88%</text>
+            <rect x="200" y="149" width="28.9" height="10" fill="#0D9488" rx="2" />
+            <text x="236" y="158" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">1.48%</text>
+          </g>
+
+          <!-- Row 4: Paraformer-zh (6.97 / 1.95) -->
+          <g class="bar-group">
+            <title>Paraformer-zh: 6.97% WenetSpeech-Meeting, 1.95% AISHELL-1, 0.008 RTF native streaming</title>
+            <text x="190" y="193" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="500" fill="#111827">Paraformer-zh</text>
+            <rect x="200" y="177" width="135.9" height="13" fill="#1D4ED8" rx="2" />
+            <text x="343" y="188" font-family="JetBrains Mono, monospace" font-size="13" fill="#1E3A8A">6.97%</text>
+            <rect x="200" y="193" width="38.0" height="10" fill="#0D9488" rx="2" />
+            <text x="245" y="202" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">1.95%</text>
+          </g>
+
+          <!-- Row 5: SenseVoice-Small (7.44 / 2.96) -->
+          <g class="bar-group">
+            <title>SenseVoice-Small: 7.44% WenetSpeech-Meeting, 2.96% AISHELL-1, 0.006 RTF</title>
+            <text x="190" y="237" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="500" fill="#111827">SenseVoice-Small</text>
+            <rect x="200" y="221" width="145.1" height="13" fill="#1D4ED8" rx="2" />
+            <text x="352" y="232" font-family="JetBrains Mono, monospace" font-size="13" fill="#1E3A8A">7.44%</text>
+            <rect x="200" y="237" width="57.7" height="10" fill="#0D9488" rx="2" />
+            <text x="265" y="246" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">2.96%</text>
+          </g>
+
+          <!-- Row 6: Belle-Whisper-v3-turbo (13.36 / 3.07) -->
+          <g class="bar-group">
+            <title>Belle-Whisper-v3-turbo-zh: 13.36% WenetSpeech-Meeting, 3.07% AISHELL-1</title>
+            <text x="190" y="281" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="500" fill="#111827">Belle-Whisper-v3-zh</text>
+            <rect x="200" y="265" width="260.5" height="13" fill="#64748B" rx="2" />
+            <text x="468" y="276" font-family="JetBrains Mono, monospace" font-size="13" fill="#374151">13.36%</text>
+            <rect x="200" y="281" width="59.9" height="10" fill="#0D9488" rx="2" />
+            <text x="267" y="290" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">3.07%</text>
+          </g>
+
+          <!-- Row 7: Whisper-large-v3-turbo (20.31 / 8.64) -->
+          <g class="bar-group">
+            <title>Whisper-large-v3-turbo (stock): 20.31% WenetSpeech-Meeting, 8.64% AISHELL-1</title>
+            <text x="190" y="325" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="500" fill="#111827">Whisper-v3-turbo</text>
+            <rect x="200" y="309" width="396.0" height="13" fill="#94A3B8" rx="2" />
+            <text x="603" y="320" font-family="JetBrains Mono, monospace" font-size="13" fill="#374151">20.31%</text>
+            <rect x="200" y="325" width="168.5" height="10" fill="#0D9488" rx="2" />
+            <text x="376" y="334" font-family="JetBrains Mono, monospace" font-size="12.5" fill="#115E59">8.64%</text>
+          </g>
+        </svg>
+        <figcaption>
+          * Primary confirmed-pass recommendation on Apple Silicon (native MLX 8-bit support, 2.5 GB RAM, 22 Chinese dialects). Sources: <a href="https://github.com/FireRedTeam/FireRedASR2S" target="_blank" rel="noopener noreferrer">FireRedASR2S (Feb 2026)</a>, <a href="https://arxiv.org/html/2407.04051v1" target="_blank" rel="noopener noreferrer">SenseVoice / Paraformer paper</a>, and <a href="https://huggingface.co/BELLE-2/Belle-whisper-large-v3-turbo-zh" target="_blank" rel="noopener noreferrer">BELLE-2 Whisper-zh card</a>.
+        </figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model (Release / License)</th>
+              <th>Params &amp; Mac RAM</th>
+              <th>Mandarin / Dialect CER</th>
+              <th>Streaming &amp; Apple Silicon RTF</th>
+              <th>Apple ML Runtime &amp; Practical Fit</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="highlight-row">
+              <td>Qwen3-ASR-1.7B<br /><span style="font-weight:400;color:var(--mute);">Jan 2026 · Apache-2.0</span></td>
+              <td class="num">1.7B<br />2.5 GB (8-bit)<br />3.4–4.1 GB (FP16)</td>
+              <td>Mandarin avg 3.76%; Dialects (19 sets) 11.85%; Elders &amp; Kids 3.81% WER; 22 dialects</td>
+              <td>Chunked/VAD on Mac (official streaming requires vLLM). <strong>RTF 0.11</strong> (8-bit MLX) to 0.03 (M4 Pro)</td>
+              <td><strong>MLX</strong> (<code>mlx-audio-swift</code>, <code>mlx-qwen3-asr</code>). 0/10 silence hallucinations; native system-prompt hotwords. <strong>Primary confirmed-pass model.</strong></td>
+            </tr>
+            <tr class="highlight-row">
+              <td>Paraformer-zh / Streaming<br /><span style="font-weight:400;color:var(--mute);">2022–24 · FunASR / MIT</span></td>
+              <td class="num">220M<br />~0.5 GB (INT8)<br />3.0 GiB (MPS)</td>
+              <td>AISHELL-1 1.95%; WenetSpeech-Meeting 6.97%; Mandarin-only</td>
+              <td><strong>Native streaming</strong> (600 ms chunks). <strong>RTF 0.008</strong> on M1 Pro</td>
+              <td><strong>sherpa-onnx</strong> (macOS arm64, zero GPU heat). Best hotword boosting (SeACo-Paraformer, up to 30% CER gain). Needs VAD + external punctuation. <strong>Primary live-preview engine.</strong></td>
+            </tr>
+            <tr>
+              <td>FireRedASR2-AED<br /><span style="font-weight:400;color:var(--mute);">Feb 2026 · Apache-2.0</span></td>
+              <td class="num">~1.1B<br />9.2 GiB (MPS)</td>
+              <td>Mandarin avg 3.05%; Dialects 11.67%; KeSpeech 3.60%; 20+ dialects</td>
+              <td>Non-streaming (60 s max). <strong>RTF 0.46</strong> on M1 Pro PyTorch/MPS</td>
+              <td>PyTorch/MPS only (no native MLX/Core ML verified). 0/10 silence hallucinations, but 9.2 GiB RAM is tight on 16 GB Macs.</td>
+            </tr>
+            <tr>
+              <td>GLM-ASR-Nano-2512<br /><span style="font-weight:400;color:var(--mute);">Dec 2025 · MIT</span></td>
+              <td class="num">1.5B<br />~3 GB (FP16 est.)</td>
+              <td>4.10 avg error rate; Cantonese + 8 Mandarin accents</td>
+              <td>Non-streaming (HF <code>transformers</code>); Apple Silicon RTF unverified</td>
+              <td><strong>Explicitly trained for ultra-quiet / whispered speech</strong> that standard models drop. Worth A/B testing on Grandpa's softest utterances once MLX/ONNX ports mature.</td>
+            </tr>
+            <tr>
+              <td>Fun-ASR-Nano-2512<br /><span style="font-weight:400;color:var(--mute);">Dec 2025 · Apache-2.0</span></td>
+              <td class="num">800M<br />484 MB (GGUF)</td>
+              <td>Mandarin avg 4.55%; Dialects 15.07%; 7 dialects + 26 accents</td>
+              <td>Streaming via FunASR pipeline; GGUF/llama.cpp edge runtime (Jun 2026)</td>
+              <td>Compact fallback, but official docs warn of unreliable native character-level timestamps—complicates word-level diarization alignment.</td>
+            </tr>
+            <tr>
+              <td>SenseVoice-Small<br /><span style="font-weight:400;color:var(--mute);">Jul 2024 · FunASR / MIT</span></td>
+              <td class="num">234M<br />256 MB (Q8)</td>
+              <td>AISHELL-1 2.96%; WenetSpeech-Meeting 7.44%; Cantonese 7.09%</td>
+              <td>Pseudo-streaming / VAD-triggered. <strong>RTF 0.006</strong> on M1 Pro</td>
+              <td><code>sherpa-onnx</code> / <code>SenseVoice.cpp</code>. <strong>Risk:</strong> silently dropped 25 s of real conversation in M1 Pro testing—unacceptable for caregiving without strict VAD gating.</td>
+            </tr>
+            <tr>
+              <td>Belle-Whisper-v3-turbo-zh<br /><span style="font-weight:400;color:var(--mute);">2024–25 · Apache-2.0</span></td>
+              <td class="num">809M<br />2.0 GiB (MLX)</td>
+              <td>AISHELL-1 3.07%; WenetSpeech-Meeting 13.36%; HKUST 18.94%</td>
+              <td>Chunked 30 s encoder. <strong>RTF 0.10</strong> (MLX); WhisperKit 0.45 s draft / 1.7 s lock</td>
+              <td>Best Core ML / <code>WhisperKit</code> + LoRA tooling. Higher meeting CER &amp; silence hallucinations than Qwen3-ASR, but <strong>safest warm base for a personal LoRA for unclear speech</strong>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--mute);margin-top:6px;">
+        Screened and excluded: <code>NVIDIA Parakeet-TDT-0.6B-v3</code> (73× real-time on MLX, but no Chinese support), <code>Moonshine Tiny</code> (~36% Chinese CER), and <code>Seed-ASR</code> (closed API only). Note on script: Chinese-first models output Simplified Chinese by default (<code>Qwen3-ASR</code> Cantonese outputs Traditional); if Traditional output is needed, post-check OpenCC <code>s2twp</code> edge cases (<code>瞭然</code>, <code>賬號</code>) rather than relying on raw <code>s2t</code> (<a href="https://dawsonwang.com/day/269" target="_blank" rel="noopener noreferrer">Dawson Wang</a>).
+      </p>
+    </section>
+
+    <!-- SECTION 3: Personal voice track for unclear speech -->
+    <section class="sec-s sec-rule">
+      <div class="split-4-8">
+        <div class="split-left">
+          <h2>Personalize Grandpa's Voice Track Without Corrupting Family Recognition</h2>
+          <p>
+            Generic ASR models fail on unclear speech in two distinct ways: slurred consonant onsets get misheard as unrelated homophones, and quiet, breathy syllables fall below VAD thresholds and vanish silently.
+          </p>
+        </div>
+        <div class="split-right">
+          <p>
+            Recent empirical evidence from <strong>CDSD</strong>—133 hours across 44 Mandarin speakers whose speech is hard to understand (<a href="https://www.researchgate.net/publication/383653780_CDSD_Chinese_Dysarthria_Speech_Database" target="_blank" rel="noopener noreferrer">Interspeech 2024</a>)—and a September 2026 per-speaker PEFT benchmark (<a href="https://arxiv.org/html/2609.02735v1" target="_blank" rel="noopener noreferrer">arXiv:2609.02735</a>, one speaker whose speech is hard to understand) reveals clear engineering rules for adapting local weights to Grandpa's voice:
+          </p>
+          <ul class="clean-list">
+            <li><strong>Plain FP16/BF16 LoRA beats QLoRA and complex variants:</strong> Standard LoRA (<code>r=16, &alpha;=32</code>, ~63 MB adapter) matched DoRA in accuracy at half the training time, while 4-bit QLoRA degraded CER on every seed (+0.69 pp on Whisper, +1.99 pp on Qwen3-ASR) with no VRAM benefit at 1.5–1.7B scale.</li>
+            <li><strong>Target the encoder, not just the decoder:</strong> Adapting decoder layers alone barely moved the CER on unclear speech (29.46% &rarr; 24.21%); adding <strong>encoder attention + FFN (<code>fc1/fc2</code>)</strong> drove CER down to <strong>12.09%</strong>—within 0.66 pp of full fine-tuning at 3.7% storage.</li>
+            <li><strong>15–30 minutes of Grandpa's speech is the sweet spot:</strong> Just <strong>3–5 minutes</strong> of labeled audio captures <strong>45.6%</strong> of the total 30-minute error reduction, with steady gains up to 30 minutes. Multi-speaker pre-adaptation on CDSD Part B cuts WER up to 13.15% further by preventing single-speaker overfitting (<a href="https://arxiv.org/pdf/2508.18732" target="_blank" rel="noopener noreferrer">arXiv:2508.18732</a>).</li>
+            <li><strong>Critical Qwen3-ASR fine-tuning caveat:</strong> Fine-tuning <code>Qwen3-ASR-1.7B</code> on narrow clean pools or narrow pools of unclear speech caused severe +23.6 to +28.8 pp CER regression, whereas Whisper's broad 5M-hour pretraining resisted collapse. <strong>Architecture implication:</strong> Keep <code>Qwen3-ASR-1.7B</code> frozen with family context prompts (<code>context="家庭成员: 爷爷, 妈妈..."</code>) for the whole table, and run a dedicated <strong>LoRA-adapted <code>Belle-Whisper-v3-turbo-zh</code></strong> (or <code>Whisper-large-v3</code>) adapter exclusively on Grandpa's isolated audio channel—only swapping to a Qwen3-ASR LoRA after validating zero regression on held-out clips.</li>
+            <li><strong>Post-turn LLM cleanup, never live zero-shot prompting:</strong> An EMNLP 2025 industry study proved zero-shot LLM prompting alone fails on Chinese ASR error correction (<a href="https://aclanthology.org/2025.emnlp-industry.110.pdf" target="_blank" rel="noopener noreferrer">EMNLP 2025</a>), while the 2026 Re-Sonance CDSD pipeline ran ASR&rarr;LLM at 0.78 median RTF (<a href="https://arxiv.org/html/2607.17615v1" target="_blank" rel="noopener noreferrer">arXiv:2607.17615</a>). Restrict optional local LLM repair (e.g., <code>Qwen3-1.7B</code> MLX) to finalized Grandpa turns using a few-shot/LoRA table of his recurring phonetic substitutions and family names.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: Multi-Speaker Diarization, Overlap & Acoustic Hardware -->
+    <section class="sec-s sec-rule">
+      <h2>Solve Simultaneous Speech with ANE Multi-Label Diarization and Dual-Channel Audio</h2>
+      <p class="measure">
+        Real Chinese family dinners resemble the <strong>AliMeeting</strong> Mandarin corpus, where <strong>34–42%</strong> of speech overlaps (<a href="https://www.researchgate.net/publication/392515052_Diarization-Aware_Multi-Speaker_Automatic_Speech_Recognition_via_Large_Language_Models" target="_blank" rel="noopener noreferrer">S2SND AliMeeting Analysis</a>). Blind source separation (<code>MossFormer2</code>, 68.5M params) does <strong>not</strong> fit a &lt; 1.2 s MacBook budget for 3–6 speakers: it struggles with room reverb, suffers permutation flips between chunks, and multiplies ASR compute by 2–3×. Instead, use <strong>true multi-label frame diarization on ANE</strong> paired with <strong>anchored Mandarin voiceprint matching</strong>—and fix the hardest physics problem at the microphone.
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Diarization System (Year / License)</th>
+              <th>Streaming Latency &amp; Max Speakers</th>
+              <th>Overlap Handling</th>
+              <th>Mandarin / Meeting DER (&darr;)</th>
+              <th>Apple Silicon Runtime &amp; Voiceprint Enrollment</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="highlight-row">
+              <td>FluidAudio LS-EEND<br /><span style="font-weight:400;color:var(--mute);">2026 · Apache-2.0</span></td>
+              <td class="num">100 ms updates<br />900 ms preview<br />&le; 10 speakers</td>
+              <td>True multi-label end-to-end streaming overlap</td>
+              <td>Stronger multi-speaker capacity than Sortformer (exact AliMeeting DER unpublished)</td>
+              <td><strong>Core ML / ANE</strong> native Swift (<code>FluidAudio</code>). Anonymous tracks 0..9; pair with <code>CAM++</code> on &ge; 3 s anchors for family names. <strong>Best for 5–6+ person dinners.</strong></td>
+            </tr>
+            <tr class="highlight-row">
+              <td>NVIDIA Streaming Sortformer v2.1<br /><span style="font-weight:400;color:var(--mute);">2025/26 · NVIDIA Open</span></td>
+              <td class="num">1.04 s buffer<br />117M params<br />&le; 4 speakers</td>
+              <td>True multi-label <code>[T, 4]</code> per 80 ms frame</td>
+              <td><strong>AliMeeting near 12.6% / far 15.6%</strong> (1.04 s); AMI SDM 20.6%; DIHARD &le;4spk 15.1% (degrades to 41.4% at 5+)</td>
+              <td><strong>Core ML / ANE</strong> (FluidAudio 127× RTFx offline), <strong>MLX</strong> (<code>mlx-sortformer</code>), ONNX. Strongest identity stability via AOSC cache. <strong>Best for &le; 4 speakers.</strong></td>
+            </tr>
+            <tr>
+              <td>NVIDIA Nemotron-3-Diarization<br /><span style="font-weight:400;color:var(--mute);">Sep 2026 · OpenMDW-1.1</span></td>
+              <td class="num">0.32–1.04 s<br />&le; 8 speakers</td>
+              <td>True multi-label <code>[T, 8]</code> per 10 ms stride</td>
+              <td><strong>&minus;41.0% mean relative DER</strong> vs Sortformer v2.1 at 1.04 s across 8 benchmarks</td>
+              <td>Upstream NeMo/CUDA; emerging FluidAudio trait. <strong>Top upgrade target</strong> once turnkey Core ML / MLX weights ship.</td>
+            </tr>
+            <tr>
+              <td>pyannote <code>community-1</code> / 4.x<br /><span style="font-weight:400;color:var(--mute);">2025/26 · CC-BY-4.0</span></td>
+              <td class="num">Offline / 5 s chunks<br />Unbounded</td>
+              <td>Powerset overlap + <code>exclusive</code> alignment track</td>
+              <td>AliMeeting ch1 20.3%; AISHELL-4 11.7%; FluidAudio 5 s chunks 26% DER (15% offline)</td>
+              <td><strong>Core ML / ANE</strong> via Argmax <code>SpeakerKit</code> &amp; <code>FluidAudio</code>; <code>pyannote-rs</code> (~34 MB ONNX). Best modular <code>SpeakerManager</code> enrollment DB.</td>
+            </tr>
+            <tr>
+              <td>3D-Speaker <code>CAM++</code><br /><span style="font-weight:400;color:var(--mute);">ModelScope · Apache-2.0</span></td>
+              <td class="num">7.2M params<br />Embedding only</td>
+              <td>Single-speaker anchors (&ge; 3 s clean speech)</td>
+              <td>Trained on <strong>200k Mandarin speakers</strong>; CN-Celeb 6.78% EER; AISHELL-4 10.3% (pipeline)</td>
+              <td><strong>Core ML / ANE</strong> (used in <code>Senko</code>) &amp; <strong>ONNX</strong> (<code>sherpa-onnx</code>). <strong>Recommended voiceprint encoder</strong> to bind diarizer tracks to family profiles.</td>
+            </tr>
+            <tr>
+              <td>DiariZen (WavLM-Large-s80-v2)<br /><span style="font-weight:400;color:var(--mute);">Dec 2025/Jan 2026</span></td>
+              <td class="num">8–16 s offline<br />Unbounded</td>
+              <td>Powerset overlap segmentation</td>
+              <td><strong>AliMeeting far 10.8%</strong>; AISHELL-4 10.1%; AMI-SDM 13.9% (SOTA offline)</td>
+              <td>Python PyTorch only (heavy WavLM-Large). Suitable strictly for optional post-dinner transcript archiving, not live captions.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <blockquote class="callout">
+        “Never run speaker-embedding lookup on a 0.4-second Mandarin ‘嗯’ or ‘对’—embeddings collapse below 3 seconds. Let LS-EEND or Sortformer track short turns at the frame level, and bind family names only on clean, non-overlapping anchors.”
+        <cite>Validated against <a href="https://inference.plus/p/low-latency-speaker-diarization-on" target="_blank" rel="noopener noreferrer">Core ML low-latency diarization benchmarks</a> and <a href="https://www.hivenet.com/post/whisper-speaker-diarization" target="_blank" rel="noopener noreferrer">Dec 2026 WhisperX/Sortformer interruption tests</a>.</cite>
+      </blockquote>
+
+      <div class="cols-3">
+        <div class="col-item">
+          <h3>Hardware Hack: Dual-Channel Mic</h3>
+          <p>
+            A MacBook's built-in mic array suffers severe inverse-square drop-off across a dining table and picks up fan noise. Place a wired USB-C full-duplex tabletop mic with <strong>Voice Level Normalization</strong>—such as a <strong>Jabra Speak2 75</strong> (4 beamforming MEMS mics, 360° pickup)—at table center on Channel 1, and clip a lightweight wireless lapel mic on Grandpa feeding Channel 2 (avoid directional cardioid mics like Shure MV7 for group pickup, and avoid Bluetooth HFP/SCO). Hardware channel separation yields near-0% diarization error for Grandpa's soft voice.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>Preventing voiceprint drift</h3>
+          <p>
+            <code>CAM++</code> and <code>WeSpeaker</code> are trained on clear adult speech; breathiness or pitch shifts cause high intra-speaker variance. Enroll Grandpa using <strong>multiple clean clips (&ge; 10 s total)</strong> through the <em>exact same mic and distance</em> used at dinner, and <strong>freeze his enrollment centroid</strong> (disable online unsupervised centroid drift) so overlapped or noisy frames never poison his profile.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>Honest Overlap Attribution in UI</h3>
+          <p>
+            Even when Sortformer detects a 0.5 s interruption, naive argmax word alignment (<code>WhisperX</code>) silently misassigns words across speakers (<a href="https://www.hivenet.com/post/whisper-speaker-diarization" target="_blank" rel="noopener noreferrer">Hivenet Dec 2026</a>). Keep <code>fill_nearest=False</code>, and whenever two diarizer channels exceed threshold simultaneously, render an explicit <strong>dual-speaker overlap badge</strong> (<code>同时说话</code>) rather than guessing silently.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: Apple Silicon Architecture, Latency Budget & App Stack -->
+    <section class="sec-s sec-rule">
+      <h2>Heterogeneous ANE + GPU Execution Sustains 3-Hour Dinners Under 1.1 s Latency</h2>
+      <p class="measure">
+        On Apple Silicon unified memory, Core ML configured with <code>.cpuAndNeuralEngine</code> explicitly excludes the GPU—leaving Metal/GPU cores free for MLX ASR and 120 Hz SwiftUI rendering (<a href="https://blog.ecitis.org/mlx-m5-m6-neural-architecture/" target="_blank" rel="noopener noreferrer">MLX M5/M6 Architecture, Sep 2026</a>). One non-obvious Core ML constraint: ANE dispatch incurs <strong>~20–24 ms fixed overhead</strong> regardless of chip generation (M1–M4 Pro) (<a href="https://arxiv.org/html/2607.22785v1" target="_blank" rel="noopener noreferrer">arXiv:2607.22785</a>), so batch diarization and VAD into 250 ms–1 s windows rather than micro-frame calls.
+      </p>
+
+      <!-- SVG Conceptual Flow Diagram: 3-Lane Heterogeneous Compute Architecture -->
+      <figure>
+        <div class="fig-title">Partitioning VAD/diarization on ANE and Chinese ASR on GPU prevents accelerator contention</div>
+        <svg viewBox="0 0 700 320" role="img" aria-label="Three-lane Apple Silicon heterogeneous compute architecture showing CoreAudio input feeding ANE diarization, GPU MLX ASR, and CPU SwiftUI rendering">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#374151" />
+            </marker>
+            <marker id="arrow-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1D4ED8" />
+            </marker>
+            <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0D9488" />
+            </marker>
+          </defs>
+
+          <!-- Outer Unified Memory Frame -->
+          <rect x="132" y="10" width="558" height="298" fill="none" stroke="#9CA3AF" stroke-width="1.2" stroke-dasharray="5 4" rx="4" />
+          <text x="144" y="28" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#4B5563">APPLE SILICON UNIFIED MEMORY (16–32 GB · ZERO-COPY RING BUFFERS)</text>
+
+          <!-- Input Node (Far Left) -->
+          <rect x="6" y="108" width="104" height="92" fill="#F8FAFC" stroke="#111827" stroke-width="1.5" rx="4" />
+          <text x="58" y="134" text-anchor="middle" font-family="Space Grotesk, sans-serif" font-size="13.5" font-weight="700" fill="#111827">AVAudioEngine</text>
+          <text x="58" y="154" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#374151">Ch 1: Omni USB</text>
+          <text x="58" y="171" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#115E59">Ch 2: Lapel</text>
+          <text x="58" y="188" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">16 kHz + AEC</text>
+
+          <!-- Lane 1: ANE (Core ML) -->
+          <line x1="144" y1="44" x2="676" y2="44" stroke="#E5E7EB" stroke-width="1" />
+          <text x="148" y="64" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#115E59">ANE · CORE ML</text>
+
+          <rect x="148" y="74" width="112" height="44" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.5" rx="3" />
+          <text x="204" y="94" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#111827">Silero VAD v6</text>
+          <text x="204" y="110" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">1230× RTFx</text>
+
+          <rect x="288" y="74" width="160" height="44" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.5" rx="3" />
+          <text x="368" y="94" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#111827">LS-EEND / Sortformer</text>
+          <text x="368" y="110" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Overlap · 100 ms / 1.04 s</text>
+
+          <rect x="476" y="74" width="196" height="44" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.5" rx="3" />
+          <text x="574" y="94" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#111827">CAM++ Slot Binder</text>
+          <text x="574" y="110" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">&ge; 3 s anchors &rarr; Family ID</text>
+
+          <!-- Lane 2: GPU (MLX) -->
+          <line x1="144" y1="134" x2="676" y2="134" stroke="#E5E7EB" stroke-width="1" />
+          <text x="148" y="154" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#1E3A8A">GPU · MLX &amp; CPU ONNX</text>
+
+          <rect x="148" y="164" width="166" height="46" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" rx="3" />
+          <text x="231" y="184" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#111827">Paraformer-Streaming</text>
+          <text x="231" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Preview · 600 ms · RTF 0.008</text>
+
+          <rect x="342" y="164" width="166" height="46" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" rx="3" />
+          <text x="425" y="184" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#111827">Qwen3-ASR-1.7B (8-bit)</text>
+          <text x="425" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Table Lock · 2.5 GB · RTF 0.11</text>
+
+          <rect x="530" y="164" width="142" height="46" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" stroke-dasharray="4 2" rx="3" />
+          <text x="601" y="184" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#1E3A8A">Grandpa LoRA</text>
+          <text x="601" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Ch 2 · Whisper-zh</text>
+
+          <!-- Lane 3: CPU & Display (SwiftUI) -->
+          <line x1="144" y1="226" x2="676" y2="226" stroke="#E5E7EB" stroke-width="1" />
+          <text x="148" y="245" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#374151">CPU · ALIGNMENT &amp; 120 HZ DISPLAY</text>
+
+          <rect x="148" y="254" width="234" height="42" fill="#F8FAFC" stroke="#374151" stroke-width="1.5" rx="3" />
+          <text x="265" y="273" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#111827">LocalAgreement-2 &amp; Merger</text>
+          <text x="265" y="289" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Locks stable prefix + speaker tag</text>
+
+          <rect x="424" y="254" width="248" height="42" fill="#141619" stroke="#111827" stroke-width="1.5" rx="3" />
+          <text x="548" y="273" text-anchor="middle" font-family="Space Grotesk, sans-serif" font-size="13.5" font-weight="700" fill="#F2EFE9">Full-Screen SwiftUI Canvas</text>
+          <text x="548" y="289" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#5ED4B3">44–48 pt CJK · 120 Hz · WCAG AAA</text>
+
+          <!-- Arrows -->
+          <path d="M 110 132 L 130 132 L 130 96 L 144 96" fill="none" stroke="#0D9488" stroke-width="1.6" marker-end="url(#arrow-teal)" />
+          <path d="M 110 176 L 130 176 L 130 187 L 144 187" fill="none" stroke="#1D4ED8" stroke-width="1.6" marker-end="url(#arrow-blue)" />
+          <line x1="260" y1="96" x2="284" y2="96" stroke="#0D9488" stroke-width="1.5" marker-end="url(#arrow-teal)" />
+          <line x1="448" y1="96" x2="472" y2="96" stroke="#0D9488" stroke-width="1.5" marker-end="url(#arrow-teal)" />
+          <line x1="314" y1="187" x2="338" y2="187" stroke="#1D4ED8" stroke-width="1.5" marker-end="url(#arrow-blue)" />
+          <path d="M 574 118 L 574 128 L 265 128 L 265 250" fill="none" stroke="#0D9488" stroke-width="1.3" stroke-dasharray="3 2" marker-end="url(#arrow-teal)" />
+          <path d="M 425 210 L 425 234 L 285 234 L 285 250" fill="none" stroke="#1D4ED8" stroke-width="1.5" marker-end="url(#arrow-blue)" />
+          <line x1="382" y1="275" x2="420" y2="275" stroke="#374151" stroke-width="1.8" marker-end="url(#arrow)" />
+        </svg>
+        <figcaption>
+          Total resident memory fits comfortably in ~3.5–4.5 GB on 16 GB Apple Silicon Macs (leaving ample headroom for macOS) and runs with zero swap on 24–32 GB Macs when adding optional post-turn LLM cleanup.
+        </figcaption>
+      </figure>
+
+      <!-- SVG Chart 2: End-to-End Live Latency Budget -->
+      <figure>
+        <div class="fig-title">Parallel ANE and GPU stages deliver live preview in ~560 ms and locked turns in ~1.1 s</div>
+        <svg class="svg-chart" viewBox="0 0 700 320" role="img" aria-label="Horizontal timeline chart showing end-to-end live caption latency budget in milliseconds across audio capture, streaming preview, diarization, and confirmed ASR">
+          <!-- X-axis scale: 0 to 1300 ms -> x = 210 + ms * 0.34 -->
+          <line x1="210" y1="28" x2="210" y2="262" stroke="#111827" stroke-width="1" />
+          <line x1="312" y1="28" x2="312" y2="262" stroke="#E5E7EB" stroke-width="1" />
+          <line x1="414" y1="28" x2="414" y2="262" stroke="#E5E7EB" stroke-width="1" />
+          <line x1="516" y1="28" x2="516" y2="262" stroke="#E5E7EB" stroke-width="1" />
+          <line x1="618" y1="28" x2="618" y2="262" stroke="#E5E7EB" stroke-width="1" />
+
+          <!-- Target marker at 1200 ms -->
+          <line x1="618" y1="22" x2="618" y2="266" stroke="#115E59" stroke-width="1.5" stroke-dasharray="4 3" />
+          <text x="618" y="16" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="#115E59">1.2 s budget</text>
+
+          <!-- X ticks -->
+          <text x="210" y="282" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">0 ms</text>
+          <text x="312" y="282" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">300 ms</text>
+          <text x="414" y="282" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">600 ms</text>
+          <text x="516" y="282" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">900 ms</text>
+          <text x="618" y="282" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="13" fill="#4B5563">1200 ms</text>
+          <text x="430" y="304" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" fill="#4B5563">Elapsed time from spoken word to screen update (ms)</text>
+
+          <!-- Stage 1: CoreAudio + AEC (0..40ms) -->
+          <g class="bar-group">
+            <title>CoreAudio capture + hardware AEC + Silero VAD frame: ~40 ms</title>
+            <text x="200" y="54" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" fill="#111827">CoreAudio + AEC + VAD</text>
+            <rect x="210" y="39" width="14" height="20" fill="#374151" rx="2" />
+            <text x="232" y="54" font-family="JetBrains Mono, monospace" font-size="13" fill="#374151">40 ms</text>
+          </g>
+
+          <!-- Stage 2: Streaming Preview ASR (40..560ms) -->
+          <g class="bar-group">
+            <title>Paraformer-zh-streaming preview chunk + render: appears at ~560 ms</title>
+            <text x="200" y="100" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="600" fill="#1E3A8A">Live Preview (Paraformer)</text>
+            <rect x="224" y="85" width="177" height="20" fill="#1D4ED8" rx="2" />
+            <text x="409" y="100" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600" fill="#1E3A8A">~560 ms (draft text)</text>
+          </g>
+
+          <!-- Stage 3: ANE Diarization (40..940ms) -->
+          <g class="bar-group">
+            <title>LS-EEND streaming preview (900 ms) + ANE dispatch (24 ms) in parallel with ASR</title>
+            <text x="200" y="146" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" fill="#111827">LS-EEND Diarizer (ANE)</text>
+            <rect x="224" y="131" width="306" height="20" fill="#0D9488" rx="2" />
+            <text x="538" y="146" font-family="JetBrains Mono, monospace" font-size="13" fill="#115E59">940 ms (parallel)</text>
+          </g>
+
+          <!-- Stage 4: Confirmed Qwen3-ASR pass after VAD pause (850..1070ms) -->
+          <g class="bar-group">
+            <title>Qwen3-ASR-1.7B MLX 8-bit pass on 2 s turn (RTF 0.11 = 220 ms) triggered at VAD endpoint</title>
+            <text x="200" y="192" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" fill="#111827">Qwen3-ASR Lock (GPU)</text>
+            <rect x="499" y="177" width="75" height="20" fill="#1E40AF" rx="2" />
+            <text x="582" y="192" font-family="JetBrains Mono, monospace" font-size="13" fill="#1E3A8A">+220 ms (2 s turn)</text>
+          </g>
+
+          <!-- Stage 5: CAM++ Slot Bind + SwiftUI 120Hz (1070..1110ms) -->
+          <g class="bar-group">
+            <title>CAM++ anchor binding (~30 ms) + SwiftUI 120 Hz frame (8.3 ms) = ~1.11 s total locked</title>
+            <text x="200" y="238" text-anchor="end" font-family="Inter, sans-serif" font-size="13.5" font-weight="600" fill="#111827">CAM++ + SwiftUI 120 Hz</text>
+            <rect x="574" y="223" width="14" height="20" fill="#111827" rx="2" />
+            <text x="596" y="238" font-family="JetBrains Mono, monospace" font-size="13" font-weight="600" fill="#111827">~1.11 s locked</text>
+          </g>
+        </svg>
+        <figcaption>
+          Modeled on Apple Silicon M1 Pro–M4 Pro benchmarks: <code>Paraformer-zh-streaming</code> 600 ms chunk cadence (RTF 0.008), <code>LS-EEND</code> 900 ms preview on ANE, <code>Qwen3-ASR-1.7B</code> 8-bit MLX RTF 0.11 (220 ms per 2 s utterance), and 8.3 ms 120 Hz frame interval. On M4 Pro (RTF 0.03), the Qwen3-ASR lock pass drops to ~60 ms.
+        </figcaption>
+      </figure>
+
+      <h3 style="margin-top:32px;">Why Native macOS SwiftUI Beats a Web App Stack</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Dimension</th>
+              <th>Native SwiftUI (In-Process MLX + Core ML)</th>
+              <th>Hybrid SwiftUI + Local Python IPC Sidecar</th>
+              <th>Tauri v2 (Rust + WKWebView)</th>
+              <th>Electron (Chromium + Node)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="highlight-row">
+              <td>Audio Capture &amp; AEC</td>
+              <td>Direct <code>AVAudioEngine</code> + OS hardware AEC (<code>setVoiceProcessingEnabled</code>); rock-solid multi-channel USB routing</td>
+              <td>Identical native CoreAudio capture; streams PCM over Unix domain socket (lowest IPC jitter)</td>
+              <td>Rust CoreAudio (<code>cpal</code>) reliable, but manual WebRTC AEC3 integration required</td>
+              <td>Web Audio API buffering variance; weak multi-channel USB / Voice Processing IO control</td>
+            </tr>
+            <tr>
+              <td>ML Runtime Fit</td>
+              <td>Zero-copy unified memory across <code>mlx-audio-swift</code> (v0.2.2) and <code>FluidAudio</code> Core ML</td>
+              <td><strong>Fastest R&amp;D path</strong> for custom PyTorch/MLX LoRA adapters and bleeding-edge Python checkpoints</td>
+              <td>Great for <code>sherpa-onnx</code> / <code>whisper-rs</code>; lacks first-class MLX-Swift ergonomics</td>
+              <td>Must spawn external Python/C++ sidecar anyway</td>
+            </tr>
+            <tr>
+              <td>Full-Screen CJK &amp; Thermals (3 h)</td>
+              <td>Native 120 Hz ProMotion, CoreText CJK metrics, zero-chrome full-screen, lowest idle overhead</td>
+              <td>Same SwiftUI polish; +100–300 MB Python RSS overhead (fine on 16 GB+ Macs)</td>
+              <td>~40–80 MB idle RAM; WKWebView CJK rendering solid</td>
+              <td>150–400 MB idle RAM; higher CPU wakeups; Blink CJK emphasis quirks</td>
+            </tr>
+            <tr>
+              <td>Distribution &amp; Verdict</td>
+              <td><strong>Recommended production target</strong> (App Store sandbox compatible; single notarized app)</td>
+              <td><strong>Recommended Phase 1–2 dev bridge</strong> (direct notarized <code>.dmg</code>; flip to in-process for v1.0)</td>
+              <td>Viable only if cross-platform Windows/Linux support becomes mandatory</td>
+              <td>Not recommended for live local ML + 3 h battery/thermal dinners</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--mute);margin-top:6px;">
+        Note on Apple's built-in <code>SpeechAnalyzer</code> (macOS 26 Tahoe): while entirely on-device and supporting <code>zh-CN</code>, <code>zh-TW</code>, <code>zh-HK</code>, and <code>yue-CN</code> (always pass full locale IDs), it lacks speaker diarization and fine-tuning for unclear speech (<a href="https://developer.apple.com/cn/documentation/speech/speechanalyzer" target="_blank" rel="noopener noreferrer">Apple SpeechAnalyzer Docs</a>; <a href="https://github.com/TypeWhisper/typewhisper-mac/issues/1791" target="_blank" rel="noopener noreferrer">TypeWhisper #1791</a>). Keep it strictly as an optional ultra-low-power fallback on fanless MacBook Airs.
+      </p>
+    </section>
+
+    <!-- SIGNATURE FULL-BLEED BAND: Live Full-Screen Elderly CJK UI Specimen -->
+    <section class="ui-band" aria-label="Full-screen elderly Chinese captioning interface specimen">
+      <div class="ui-band-inner">
+        <h2>Full-Screen Interface Specimen: Zero-Jitter, WCAG AAA CJK Readability</h2>
+        <p class="ui-band-intro">
+          Clinical low-vision research (Sep 2026) found readers with cloudy ocular media (cataracts) read <strong>17.0% faster</strong> in dark mode due to lower forward light scatter (<a href="https://www.researchgate.net/publication/414521685_DARK_MODE_VS_LIGHT_MODE_EFFECT_ON_READING_PERFORMANCE_IN_LOW_VISION_INTERNATIONAL_JOURNAL_OF_ADVANCED_RESEARCH" target="_blank" rel="noopener noreferrer" style="color:#7CC6FE;">IJAR Sep 2026</a>), while pure <code>#FFFFFF</code> on <code>#000000</code> causes astigmatic halation. Default to warm charcoal (<code>#141619</code>) with a 1-tap warm-paper light toggle (<code>#F8F7F4</code>), stacked full-width bubbles (never split columns, which are harder to track across a line), and 44–48 pt <code>Noto Sans SC</code> / <code>PingFang SC</code> at 1.6× line height for 60–120 cm laptop viewing.
+        </p>
+
+        <div class="ui-viewport">
+          <div class="ui-topbar">
+            <div class="ui-status">
+              <span class="ui-dot"></span>
+              <span>实时字幕运行中 · 双声道麦克风已连接 (Ch 1 桌面全向 / Ch 2 爷爷领夹)</span>
+            </div>
+            <div class="ui-controls">
+              <span class="ui-ctrl-pill">A&minus;</span>
+              <span class="ui-ctrl-pill">48 pt</span>
+              <span class="ui-ctrl-pill">A+</span>
+              <span class="ui-ctrl-pill">深色 / 浅色</span>
+              <span class="ui-ctrl-pill">暂停</span>
+            </div>
+          </div>
+
+          <div class="caption-stream">
+            <div class="turn-row spk-mom">
+              <div class="turn-name">妈妈</div>
+              <div class="turn-text">爸，今天炖了您最爱喝的排骨萝卜汤，趁热先喝一小碗。</div>
+            </div>
+
+            <div class="turn-row spk-grandpa">
+              <div class="turn-name">爷爷</div>
+              <div class="turn-text">好，味道挺鲜的。小明周末还回来吃饭吗？</div>
+            </div>
+
+            <div class="turn-row spk-son">
+              <div class="turn-name">小明</div>
+              <div class="turn-text">回来呀爷爷！我周六下午带点心过来，陪您下两盘棋。</div>
+            </div>
+
+            <div class="turn-row spk-overlap">
+              <div class="turn-name">小红 · 妈妈</div>
+              <div class="turn-text">
+                记得少买太甜的——对，买低糖的那家老字号就行。
+                <span class="overlap-note">[同时说话]</span>
+              </div>
+            </div>
+
+            <div class="turn-row spk-daughter">
+              <div class="turn-name">小红</div>
+              <div class="turn-text">
+                爷爷您先吃菜，<span class="turn-tentative">我把空调温度调高一点……</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="palette-strip">
+          <div class="swatch-col" style="border-top-color:#F2EFE9;">
+            <strong>#F2EFE9 · 15.8:1</strong>
+            Grandpa (Warm Off-White)
+          </div>
+          <div class="swatch-col" style="border-top-color:#F5B841;">
+            <strong>#F5B841 · 10.2:1</strong>
+            Speaker 1 (Amber Gold)
+          </div>
+          <div class="swatch-col" style="border-top-color:#7CC6FE;">
+            <strong>#7CC6FE · 9.8:1</strong>
+            Speaker 2 (Sky Blue)
+          </div>
+          <div class="swatch-col" style="border-top-color:#5ED4B3;">
+            <strong>#5ED4B3 · 10.0:1</strong>
+            Speaker 3 (Aqua Mint)
+          </div>
+          <div class="swatch-col" style="border-top-color:#FFA07A;">
+            <strong>#FFA07A · 9.1:1</strong>
+            Speaker 4 / Overlap (Coral)
+          </div>
+          <div class="swatch-col" style="border-top-color:#A8B0BA;">
+            <strong>#A8B0BA · 8.3:1</strong>
+            Live Tentative Tail (Muted)
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: UX & Interaction Safeguards -->
+    <section class="sec-s">
+      <h2>UX Safeguards for Easier Reading and Zero-Friction Family Use</h2>
+      <div class="cols-2">
+        <div class="col-item">
+          <h3>LocalAgreement-2 Eliminates Caption Flicker</h3>
+          <p>
+            Constantly rewriting streaming characters exhausts elderly readers. Commit tokens only when two consecutive chunks agree on the longest common prefix (<strong>LocalAgreement-2</strong>, <a href="https://aclanthology.org/2023.ijcnlp-demo.3.pdf" target="_blank" rel="noopener noreferrer">IJCNLP-AACL 2023</a>), locking finalized Chinese clauses in full speaker color while confining live tentative words to the muted dotted-underline tail.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>Smart Scroll-Pause &amp; One-Tap Corrections</h3>
+          <p>
+            Auto-scroll smoothly at 120 Hz, but immediately pause scrolling if Grandpa touches the trackpad to re-read an earlier sentence—surfacing a single oversized <strong>回到最新 (Jump to Latest)</strong> pill. Tapping any speaker name badge opens a 1-tap speaker switcher so a caregiver can fix a diarization flip mid-dinner without breaking flow.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>Caregiver-Only Settings &amp; 10-Second Enrollment</h3>
+          <p>
+            Grounded in accessible-interface studies (<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12241351/" target="_blank" rel="noopener noreferrer">npj Digital Medicine 2025</a>), keep the main screen tranquil and single-purpose. Hide audio device routing, model selection, and the <strong>10-second per-family-member voice enrollment wizard</strong> behind a single Caregiver Gear button; place oversized Start/Pause and <code>A&minus;/A+</code> targets reachable from either hand.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>Daytime Light Mode &amp; CJK Typography Details</h3>
+          <p>
+            Pair dark charcoal with a 1-tap <strong>Warm Paper (<code>#F8F7F4</code>)</strong> mode using deep WCAG AAA speaker hues (<code>#1C1E21</code> 15.6:1, <code>#004E89</code> 8.0:1, <code>#005E47</code> 7.3:1, <code>#6B2D5C</code> 9.1:1). Prefer <strong>Noto Sans SC</strong> (Regular/Medium 400–500) over PingFang SC when bundling because it vertically centers CJK ellipses (<code>U+2026</code>) and two-em dashes (<code>U+2E3A</code>) (<a href="https://www.w3.org/TR/clreq-gap/" target="_blank" rel="noopener noreferrer">W3C clreq-gap Dec 2026</a>), keeping 12–18 characters per line.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 7: Phased Engineering & Validation Roadmap -->
+    <section class="sec-s sec-rule">
+      <h2>10-Week Phased Engineering and Real-Dinner Validation Roadmap</h2>
+      <p class="measure">
+        Validate the hardest failure modes—living-room acoustics, overlapping Mandarin turns, and Grandpa's pronunciation—before polishing animations. Each phase ends with an objective pass/fail gate measured on real recorded family audio.
+      </p>
+
+      <div class="roadmap-grid">
+        <div class="phase-col">
+          <div class="phase-time">WEEKS 1–2 · PROTOTYPE</div>
+          <h3>Audio Pipeline &amp; Model Benchmark</h3>
+          <ul>
+            <li>Record 30 min of real family dinner audio (Ch 1 Jabra Speak2 75 + Ch 2 Grandpa lapel) plus 15 min of Grandpa reading everyday phrases.</li>
+            <li>Build SwiftUI full-screen shell + <code>AVAudioEngine</code> capture streaming PCM over Unix socket to Python <code>mlx-audio</code>.</li>
+            <li><strong>Gate:</strong> Benchmark <code>Qwen3-ASR-1.7B</code> vs <code>GLM-ASR-Nano-2512</code> vs <code>Belle-Whisper-v3-turbo-zh</code> on Grandpa's audio; confirm &lt; 600 ms preview and 0 silence hallucinations.</li>
+          </ul>
+        </div>
+        <div class="phase-col">
+          <div class="phase-time">WEEKS 3–4 · DIARIZATION</div>
+          <h3>ANE Diarizer &amp; Family Profiles</h3>
+          <ul>
+            <li>Integrate <code>FluidAudio</code> (<code>Silero VAD v6</code> + <code>LS-EEND</code> for 5–6 speakers / <code>Sortformer v2.1</code> for &le; 4) on Core ML ANE.</li>
+            <li>Add <code>CAM++</code> Core ML/ONNX voiceprint enrollment wizard (&ge; 10 s/person) with frozen Grandpa centroid and &ge; 3 s anchor gating.</li>
+            <li><strong>Gate:</strong> &ge; 90% speaker attribution accuracy on 3+ person dinner clips; near-100% accuracy on Grandpa's Ch 2 lapel track.</li>
+          </ul>
+        </div>
+        <div class="phase-col">
+          <div class="phase-time">WEEKS 5–7 · ADAPTATION</div>
+          <h3>Personal LoRA for unclear speech &amp; native MLX port</h3>
+          <ul>
+            <li>Train FP16 LoRA (<code>r=16, &alpha;=32</code>, encoder attention + FFN) on Grandpa's 15–30 min dataset using <code>Belle-Whisper-v3-turbo-zh</code> (verify held-out CER drop before deploying).</li>
+            <li>Migrate inference in-process using <code>mlx-audio-swift</code> + <code>FluidAudio</code> for single-binary packaging.</li>
+            <li><strong>Gate:</strong> &ge; 25–40% relative CER reduction on Grandpa's held-out turns; zero UI frame drops over a 2-hour thermal soak test.</li>
+          </ul>
+        </div>
+        <div class="phase-col">
+          <div class="phase-time">WEEKS 8–10 · POLISH</div>
+          <h3>Full-Screen UX &amp; Dinner Trials</h3>
+          <ul>
+            <li>Implement LocalAgreement-2 stabilization, 1-tap speaker badge correction, scroll-pause + <code>回到最新</code> pill, and Dark/Light WCAG AAA themes.</li>
+            <li>Run 3 real family dinners with Grandpa sitting at 60–90 cm; tune font size, VAD threshold, and family hotword list.</li>
+            <li><strong>Gate:</strong> Grandpa reads live conversation independently for &gt; 60 min with &lt; 2 caregiver interventions per dinner.</li>
+          </ul>
+        </div>
+      </div>
+
+      <p class="measure" style="margin-top:24px;">
+        <strong>Revisit triggers that would change this plan:</strong> (1) If Apple Silicon turnkey Core ML / MLX weights ship for <strong>NVIDIA Nemotron-3-Diarization</strong> (8 speakers, 0.32–1.04 s latency, &minus;41% DER vs Sortformer v2.1), swap it in immediately for <code>LS-EEND</code>; (2) if Grandpa speaks primarily <strong>Cantonese or Shanghainese</strong> rather than Mandarin, disable <code>Paraformer-zh-streaming</code> (Mandarin-only) and run <code>Qwen3-ASR-0.6B</code> MLX for live preview + <code>Qwen3-ASR-1.7B</code> for locked turns; (3) if running on a fanless <strong>MacBook Air (16 GB)</strong> for 3-hour sessions, downshift the confirmed pass to <code>Qwen3-ASR-0.6B</code> 4-bit (~1.2 GB) or <code>Paraformer</code> ONNX to avoid GPU thermal throttling.
+      </p>
+    </section>
+
+
+    <!-- SECTION 8: Larger screens -->
+    <section class="sec-s sec-rule">
+      <h2>Larger screens: SharePlay, or any browser on the same Wi-Fi</h2>
+      <p class="measure">
+        One SwiftUI app runs on iPhone, iPad, and Apple Silicon Mac. The phone at the table listens. A bigger screen should show the same words in type sized for the room, not a shrunken picture of the phone.
+      </p>
+      <div class="cols-3">
+        <div class="col-item">
+          <h3>iPhone or Apple Silicon Mac</h3>
+          <p>
+            Runs <code>FluidAudio</code> on the Neural Engine and <code>Qwen3-ASR</code> on GPU. An 8&nbsp;GB iPhone uses <code>Qwen3-ASR-0.6B</code>. A 12&nbsp;GB iPhone with <code>increased-memory-limit</code> can use <code>Qwen3-ASR-1.7B</code> 4-bit. A Mac uses the 8-bit 1.7B build.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>SharePlay</h3>
+          <p>
+            <code>GroupActivities</code> opens the system FaceTime sheet. An Apple TV, iPad, or Mac running the app joins and draws the native canvas. Caption frames go through <code>GroupSessionMessenger</code>. A screen that joins late requests a snapshot. This entitlement needs the paid Apple Developer Program.
+          </p>
+        </div>
+        <div class="col-item">
+          <h3>Any browser</h3>
+          <p>
+            From the iPhone, turn on the browser display. The phone serves <code>web-display/</code> and a WebSocket at <code>/ws</code>. A laptop, tablet, or TV browser on the same Wi-Fi opens that address. Nothing to install, and a free Apple ID can sign this path.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SOURCES -->
+    <section class="sec-s sec-rule">
+      <h2>Sources</h2>
+      <ol class="sources-list">
+        <li>Qwen Team — <a href="https://github.com/qwenlm/qwen3-asr" target="_blank" rel="noopener noreferrer">Qwen3-ASR GitHub Repository (Jan 2026)</a></li>
+        <li>FireRedTeam — <a href="https://github.com/FireRedTeam/FireRedASR2S" target="_blank" rel="noopener noreferrer">FireRedASR2S Benchmarks &amp; Documentation (Feb 2026)</a></li>
+        <li>Dawson Wang — <a href="https://dawsonwang.com/day/269" target="_blank" rel="noopener noreferrer">Apple Silicon M1 Pro Chinese ASR Hallucination &amp; RTF Audit</a></li>
+        <li>BELLE-2 — <a href="https://huggingface.co/BELLE-2/Belle-whisper-large-v3-turbo-zh" target="_blank" rel="noopener noreferrer">Belle-whisper-large-v3-turbo-zh Model Card</a></li>
+        <li>Zhipu AI — <a href="https://huggingface.co/zai-org/GLM-ASR-Nano-2512/blob/main/README.md" target="_blank" rel="noopener noreferrer">GLM-ASR-Nano-2512 README (Low-Volume &amp; Dialect ASR)</a></li>
+        <li>FunAudioLLM — <a href="https://arxiv.org/html/2407.04051v1" target="_blank" rel="noopener noreferrer">SenseVoice &amp; Paraformer Technical Report (arXiv:2407.04051)</a></li>
+        <li>OpenBMB — <a href="https://openbmb.cn/docs/en/showcase/voxweft" target="_blank" rel="noopener noreferrer">VoxWeft Apple Silicon MLX Qwen3-ASR 8-bit RTF Benchmark</a></li>
+        <li>Per-speaker LoRA study — <a href="https://arxiv.org/html/2609.02735v1" target="_blank" rel="noopener noreferrer">LoRA vs. DoRA &amp; QLoRA on Whisper and Qwen3-ASR (arXiv:2609.02735, Sep 2026)</a></li>
+        <li>CDSD — <a href="https://www.researchgate.net/publication/383653780_CDSD_Chinese_Dysarthria_Speech_Database" target="_blank" rel="noopener noreferrer">Chinese speech database for hard-to-understand speech (Interspeech 2024)</a></li>
+        <li>Re-Sonance — <a href="https://arxiv.org/html/2607.17615v1" target="_blank" rel="noopener noreferrer">Unclear-speech ASR-to-LLM pipeline (arXiv:2607.17615, Jul 2026)</a></li>
+        <li>EMNLP 2025 Industry Track — <a href="https://aclanthology.org/2025.emnlp-industry.110.pdf" target="_blank" rel="noopener noreferrer">Empirical Evaluation of LLM-Based Chinese ASR Error Correction</a></li>
+        <li>FluidInference — <a href="https://docs.fluidinference.com/introduction" target="_blank" rel="noopener noreferrer">FluidAudio Core ML / ANE Diarization &amp; LS-EEND Documentation</a></li>
+        <li>NVIDIA — <a href="https://huggingface.co/nvidia/diar_streaming_sortformer_4spk-v2.1" target="_blank" rel="noopener noreferrer">Streaming Sortformer 4spk v2.1 Model Card</a></li>
+        <li>NVIDIA — <a href="https://huggingface.co/blog/nvidia/nemotron-diarization" target="_blank" rel="noopener noreferrer">Nemotron-3-Diarization Release Notes (Sep 2026)</a></li>
+        <li>pyannote — <a href="https://huggingface.co/pyannote/speaker-diarization-community-1" target="_blank" rel="noopener noreferrer">pyannote speaker-diarization-community-1 Model Card</a></li>
+        <li>ModelScope — <a href="https://github.com/modelscope/3D-Speaker" target="_blank" rel="noopener noreferrer">3D-Speaker &amp; CAM++ Mandarin Speaker Verification</a></li>
+        <li>BUTSpeechFIT — <a href="https://github.com/BUTSpeechFIT/DiariZen" target="_blank" rel="noopener noreferrer">DiariZen WavLM-Large Diarization Benchmarks</a></li>
+        <li>Hivenet — <a href="https://www.hivenet.com/post/whisper-speaker-diarization" target="_blank" rel="noopener noreferrer">Sortformer vs. WhisperX Interruption Alignment Analysis (Dec 2026)</a></li>
+        <li>Neywa-Labs — <a href="https://swiftpackageindex.com/Neywa-Labs/mlx-audio-swift" target="_blank" rel="noopener noreferrer">mlx-audio-swift Package Index (v0.2.2, Dec 2026)</a></li>
+        <li>Apple Developer — <a href="https://developer.apple.com/cn/documentation/speech/speechanalyzer" target="_blank" rel="noopener noreferrer">SpeechAnalyzer &amp; SpeechTranscriber Documentation (macOS 26)</a></li>
+        <li>Core ML ANE Dispatch Analysis — <a href="https://arxiv.org/html/2607.22785v1" target="_blank" rel="noopener noreferrer">Apple Neural Engine Dispatch Latency Across M1–M4 Pro (arXiv:2607.22785)</a></li>
+        <li>Jabra — <a href="https://www.jabra.com/en-hk/business/speakerphones/jabra-speak-series/jabra-speak2-75" target="_blank" rel="noopener noreferrer">Jabra Speak2 75 Full-Duplex &amp; Voice Level Normalization Specs</a></li>
+        <li>Macháček et al. — <a href="https://aclanthology.org/2023.ijcnlp-demo.3.pdf" target="_blank" rel="noopener noreferrer">LocalAgreement-2 Streaming Stabilization (IJCNLP-AACL 2023)</a></li>
+        <li>W3C — <a href="https://www.w3.org/TR/clreq-gap/" target="_blank" rel="noopener noreferrer">Chinese Layout Gap Analysis (Dec 2026)</a></li>
+        <li>IJAR — <a href="https://www.researchgate.net/publication/414521685_DARK_MODE_VS_LIGHT_MODE_EFFECT_ON_READING_PERFORMANCE_IN_LOW_VISION_INTERNATIONAL_JOURNAL_OF_ADVANCED_RESEARCH" target="_blank" rel="noopener noreferrer">Dark Mode vs. Light Mode Reading Performance in Low Vision (Sep 2026)</a></li>
+        <li>npj Digital Medicine — <a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC12241351/" target="_blank" rel="noopener noreferrer">Accessible interface guidelines (2025)</a></li>
+        <li>Apple Developer — <a href="https://developer.apple.com/documentation/groupactivities" target="_blank" rel="noopener noreferrer">Group Activities and SharePlay</a></li>
+        <li>soniqo / ivan-digital — <a href="https://github.com/ivan-digital/qwen3-asr-swift/blob/main/README.md" target="_blank" rel="noopener noreferrer">qwen3-asr-swift Native macOS &amp; iOS MLX/CoreML Package</a></li>
+      </ol>
+    </section>
+
+  </main>
+</body>
+</html>

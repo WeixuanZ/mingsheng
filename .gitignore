@@ -1,0 +1,35 @@
+# macOS / Xcode
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Models & local voiceprints (never commit personal family audio!)
+models/
+voiceprints/
+recordings/
+*.wav
+*.m4a
+*.flac
+*.safetensors
+*.mlmodelc/
+*.onnx
+
+# Logs & verification artifacts
+*.log
+/tmp/
+
+# iOS cross-build artifacts
+apple/.build-ios/
+apple/.project.personal.yml
+/build/

@@ -1,0 +1,48 @@
+name: iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select an Xcode with Swift 6.3 or newer
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          chosen=""
+          for app in /Applications/Xcode*.app; do
+            sudo xcode-select -s "$app"
+            if swift --version | grep -Eq 'Swift version (6\.([3-9]|[0-9]{2,})|[7-9]|[1-9][0-9])'; then
+              chosen="$app"
+            fi
+          done
+          if [[ -z "$chosen" ]]; then
+            echo "This runner has no Xcode that can compile Swift tools 6.3." >&2
+            ls /Applications | grep -i xcode || true
+            swift --version || true
+            exit 1
+          fi
+          sudo xcode-select -s "$chosen"
+          echo "Using $chosen"
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build an ad-hoc iPhone IPA
+        run: ./scripts/build_ios.sh --personal-team --bundle-id com.mingsheng.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MingSheng-iphone
+          path: build/MingSheng.ipa
+          if-no-files-found: error
+          retention-days: 14

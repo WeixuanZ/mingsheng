@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-Hans" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>明声 MingSheng — 实时中文家庭字幕</title>
+  <link rel="icon" type="image/png" sizes="64x64" href="favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar" role="banner">
+      <div class="brand">
+        <img src="icon-192.png" alt="" class="brand-icon" />
+        <div class="brand-copy">
+          <div class="brand-name">明声</div>
+          <div class="status-line">
+            <span id="statusDot" class="status-dot" aria-hidden="true"></span>
+            <span id="statusText" class="status-text">正在连接……</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="controls-cluster" role="toolbar" aria-label="字幕控制">
+        <div class="size-group" aria-label="字号">
+          <button id="btnFontDown" class="ctrl-btn" type="button" aria-label="缩小字体">A&minus;</button>
+          <span id="fontSizeLabel" class="size-readout">48 pt</span>
+          <button id="btnFontUp" class="ctrl-btn" type="button" aria-label="放大字体">A+</button>
+        </div>
+        <button id="btnTheme" class="ctrl-btn" type="button">浅色</button>
+        <button id="btnPause" class="ctrl-btn ctrl-strong" type="button">暂停</button>
+        <button id="btnFullscreen" class="ctrl-btn" type="button">全屏</button>
+      </div>
+    </header>
+
+    <main id="captionScroll" class="caption-scroll" role="log" aria-live="polite">
+      <div id="captionStream" class="caption-stream">
+        <section id="emptyState" class="empty-state">
+          <h1>准备好听家里人说话</h1>
+          <p>字幕会写在这里。点名字，可以改成正确的人。</p>
+        </section>
+      </div>
+      <div id="bottomAnchor" class="bottom-anchor" aria-hidden="true"></div>
+    </main>
+
+    <button id="btnJumpLatest" class="jump-latest hidden" type="button">回到最新</button>
+  </div>
+
+  <div id="reassignModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2 id="modalTitle">这句话是谁说的？</h2>
+        <button id="btnCloseModal" class="ctrl-btn" type="button">关闭</button>
+      </div>
+      <p id="modalPreview" class="modal-preview"></p>
+      <div id="speakerChoices" class="speaker-choices"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

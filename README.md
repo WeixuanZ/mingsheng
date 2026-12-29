@@ -1,0 +1,185 @@
+<p align="center"><img src="assets/icon-1024.png" alt="明声 MingSheng" width="128" /></p>
+
+# 明声 MingSheng
+
+明声 is a private, on-device live captioner for Chinese family conversations. It is for someone who has trouble hearing, and for speech that is hard to understand: large type, stable lines that do not flicker, color for each person, and a way to correct the speaker with one tap.
+
+The app is SwiftUI. It runs on **iPhone**, **iPad**, and **Apple Silicon Mac**. An **Apple TV** can join as a large screen.
+
+## Two ways to use a bigger screen
+
+The phone at the table does the listening. A larger screen should show the same words, set in a size you can read from across the room — not a shrunk copy of the phone.
+
+| Way | What you do | What the large screen is |
+| :--- | :--- | :--- |
+| **SharePlay** | On the iPhone, tap **大屏 → 开始共享**. FaceTime invites an Apple TV, iPad, or Mac that also has 明声. | The native 明声 canvas. Type is laid out for that screen. |
+| **Browser** | On the iPhone, tap **大屏 → 打开浏览器大屏**, then open the address on any phone, computer, or TV browser on the same Wi-Fi. | [`web-display/`](web-display/) — no install. |
+
+SharePlay uses `GroupActivities` (`com.apple.developer.group-session`). The system sheet is the people picker; caption lines travel with `GroupSessionMessenger`. A late joiner asks for a snapshot, so the television is not blank.
+
+The browser path serves `web-display/` and a WebSocket at `/ws` from the phone. Port `8765` remains available for a native socket.
+
+## What the installed app does
+
+Open 明声, allow the microphone, and speak Chinese. The first launch downloads the models from Hugging Face. If that host does not answer within a few seconds, the same files are fetched from [hf-mirror.com](https://hf-mirror.com). Nothing is uploaded. After the weights are on the device, listening works offline. A file that already arrived is not downloaded again. If both hosts fail, the screen says so and stays quiet. It does not play a substitute.
+
+The moving tail is **Paraformer**, rerun on the words so far. It is the batch model in FluidAudio, not a streaming model, so that tail is not a guaranteed 600 ms. When the voice stops, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
+
+**Sortformer** hears up to four voices and gives each a slot. It does not know who is 爷爷 or 妈妈. The slot is labeled 说话人 until you tap a name. That tap sticks to the slot, including the next line from the same slot. The name does not change in the middle of a line.
+
+Pausing holds the phone screen so you can read. Listening continues, and a browser or SharePlay screen keeps updating. Continue shows the lines that arrived while the screen was held.
+
+This is not Apple's speech recognizer.
+
+A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone listens on one mixed microphone. **领夹** is off until you turn it on. When it is on, and the device really has a second channel, that channel is 爷爷 and uses the merged Whisper folder in Documents/`grandpa-lora`. A normal stereo microphone stays mixed into the one table. If the folder is absent, the lapel channel uses Qwen3-ASR and is still labeled 爷爷.
+
+## What runs where
+
+| Device | Role | Model |
+| :--- | :--- | :--- |
+| iPhone with 8 GB | Listen at the table | `Qwen3-ASR-0.6B` 4-bit, Paraformer preview, Sortformer. |
+| iPhone with 12 GB | Listen at the table | `Qwen3-ASR-1.7B` 4-bit, Paraformer preview, Sortformer. |
+| Apple Silicon Mac, 16 GB+ | Listen and show captions | `Qwen3-ASR-1.7B` 8-bit, Paraformer preview, Sortformer. |
+| Lapel, only after you turn **领夹** on and the device has a second channel | The hard-to-understand voice | Merged FP16 LoRA on Belle-Whisper, if that MLX folder is present. Otherwise Qwen3-ASR, labeled 爷爷. |
+| Apple TV, or a Mac / iPad that joined SharePlay | Display only | No model. |
+| Any browser on the Wi-Fi | Display only | No model. |
+
+Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD. It separates slots. It does not run LS-EEND, and it does not match a CAM++ voiceprint. A name exists only after a tap.
+
+The phone mixes every channel of its microphone into one table. Channel 2 is Grandpa's lapel only while **领夹** is on.
+
+## Models, in the order a sentence uses them
+
+1. **Preview.** `Paraformer-large` (FunASR, batch, Mandarin). The app transcribes the utterance so far and shows the whole result as a dotted line. Finished characters are not taken from Paraformer.
+2. **Solid line.** `Qwen3-ASR` (Apache-2.0), when Silero VAD says the voice stopped, or when the utterance reaches eight seconds. On a Mac this is the 1.7B 8-bit MLX build, about 2.5 GB. It accepts a family-name prompt (`context="家庭成员: 爷爷、妈妈…"`). The app does not claim a fixed 1.1 s.
+3. **iPhone 8 GB.** `Qwen3-ASR-0.6B` 4-bit instead of 1.7B. A 12 GB iPhone uses 1.7B 4-bit.
+4. **Lapel, only if you turn it on.** A personal LoRA for unclear speech, on `BELLE-2/Belle-whisper-large-v3-turbo-zh`, not on Qwen3-ASR. Keep Qwen3-ASR frozen for the table. The phone loads a merged MLX Whisper directory, not a raw PEFT adapter.
+
+Do not ship 4-bit QLoRA for this. At 0.8B–1.7B it raised error rates and did not save meaningful memory versus a plain FP16 adapter of about 63 MB.
+
+## Train Grandpa's LoRA
+
+Record 15–30 minutes of him reading everyday sentences through the same lapel, at the same distance you will use at dinner. Three to five minutes already captures a large part of the gain; thirty minutes is the useful top of the curve.
+
+Put clips and a manifest in `recordings/grandpa/` (this directory is gitignored):
+
+```jsonl
+{"audio": "001.wav", "text": "今天的汤有点烫。"}
+{"audio": "002.wav", "text": "小明周末回来吃饭吗？"}
+```
+
+At least 10 lines. Then:
+
+```bash
+python3 scripts/train_grandpa_lora.py \
+  --base-model BELLE-2/Belle-whisper-large-v3-turbo-zh \
+  --dataset-dir recordings/grandpa \
+  --output-dir models/grandpa-lora-fp16
+```
+
+`--dry-run` prints the plan without training. The script forces:
+
+- precision `fp16`, never 4-bit QLoRA and not bf16
+- rank `r = 16`, `alpha = 32`, dropout `0.05`
+- target modules `q_proj`, `k_proj`, `v_proj`, `out_proj`, `fc1`, `fc2` (encoder attention and the feed-forward layers, not the decoder alone)
+- learning rate `1e-4`, 120 steps, 15% held out
+
+Training needs PyTorch, Transformers, PEFT, and a CUDA GPU. It trains in FP16. Metal cannot run that backward pass, so on a Mac the script exits and saves nothing. It trains the encoder only. The labels are Whisper's decoder prompt (start, Chinese, transcribe, no timestamps, then the text), not the bare sentence. It writes a PyTorch adapter and `metrics.json` with the held-out character error. It will not switch to QLoRA, and the phone will not load this folder.
+
+Ship the adapter only if the held-out error drops and everyone else's clean speech does not get worse by more than 1 point. Merge it into the Whisper base and export MLX weights (`config.json` and `.safetensors`) into the phone's Documents folder as `grandpa-lora`. The app loads that folder for the lapel channel only. A raw PEFT folder is not loaded onto Qwen3-ASR. Optional cleanup of finished lines can use a small local model such as `Qwen3-1.7B` with a few real substitutions. Do not rewrite the live tail.
+
+## Screen
+
+Dark charcoal (`#141619`) is the default. Light warm paper is one tap away. Each person has a color. A line's solid text is Qwen3-ASR. The dotted text is Paraformer and can still change. Overlap is labeled 同时说话 when Sortformer has two slots at once. If someone scrolls up to reread, auto-scroll stops and **回到最新** appears. **暂停** holds the phone screen without stopping the microphone.
+
+Tap a name to answer “这句话是谁说的？”
+
+## Repository
+
+```text
+mingsheng/
+├── apple/                 # SwiftUI app (iOS, macOS, tvOS) and Swift packages
+│   ├── Sources/MingShengCore/         # turns, palette, LocalAgreement-2, voiceprint binder
+│   ├── Sources/MingShengML/           # SpeechEngine, audio, hardware tier
+│   ├── Sources/MingShengCompanion/    # WebSocket, browser display, SharePlay
+│   ├── Sources/MingShengUI/           # caption canvas
+│   └── Sources/MingShengApp/
+├── web-display/           # the browser large screen
+├── backend/               # the same protocol, used for the demo and tests
+├── scripts/train_grandpa_lora.py
+└── docs/PROTOCOL.md
+```
+
+## Try the browser screen on this computer
+
+```bash
+make test
+make web-demo
+```
+
+Open the page it prints. You should see a short family dinner: four speakers, one overlap, a dotted tail, font size from 28 to 72, light and dark, and one-tap rename.
+
+## Build and install on the iPhone
+
+The packages are FluidAudio 0.18.8 (Paraformer, Sortformer, Silero VAD) and mlx-audio-swift 0.2.2 (Qwen3-ASR). They need a current Xcode, the one that can compile Swift tools 6.3. An Intel Mac cannot run that Xcode, so it cannot build this app. An Apple Silicon Mac can.
+
+```bash
+sudo xcode-select -s /Applications/Xcode.app
+brew install xcodegen
+make doctor
+```
+
+Plug in the iPhone, unlock it, tap Trust, and turn on Developer Mode. Sign in to Xcode with your Apple ID once.
+
+```bash
+make ios-deploy-free TEAM=<PERSONAL_TEAM_ID> BUNDLE_ID=com.yourname.mingsheng
+```
+
+A paid team keeps SharePlay and the larger memory limit, which is what a 12 GB phone needs for Qwen3-ASR-1.7B:
+
+```bash
+make ios-deploy TEAM=<APPLE_TEAM_ID> BUNDLE_ID=com.yourname.mingsheng
+```
+
+The first launch tries `huggingface.co`. If it does not answer, the app uses `hf-mirror.com` for the same files. An 8 GB iPhone needs about 708 MB for Qwen3-ASR-0.6B, plus Paraformer, Silero VAD, and Sortformer. A 12 GB iPhone needs about 1.6 GB for Qwen3-ASR-1.7B. Leave the app in the foreground until the first line can appear. After that it works offline. If a model does not download, the screen says so and stays quiet. It does not play a substitute.
+
+## Building where GitHub does not open
+
+Xcode, the Apple ID, and installing onto the iPhone work without a special network. `make doctor` and `make ios-build` ask `github.com` first. If it does not answer within 8 seconds, those commands set a repository-local rewrite so the three public Swift packages are fetched from `kkgithub.com` instead. The rewrite is removed again the next time `github.com` answers, so a later push still goes to GitHub. Do not set this rewrite globally.
+
+```bash
+cd apple && xcodegen generate && open MingSheng.xcodeproj
+```
+
+A free Apple ID can install the iPhone app, but not for long, and not with every feature. See [How long it stays installed](#how-long-it-stays-installed). SharePlay and the 12 GB memory entitlement need the paid developer program. The browser large screen works without them.
+
+## Install the Actions IPA with Sideloadly
+
+GitHub Actions builds an iPhone IPA on an Apple Silicon runner. The file is not signed with an Apple team. It also omits SharePlay and the extra memory entitlement, because a free Apple ID cannot sign those.
+
+1. Open the [iPhone IPA](https://github.com/WeixuanZ/mingsheng/actions/workflows/iphone.yml) workflow and download the `MingSheng-iphone` artifact.
+2. Unzip it. Install `MingSheng.ipa` with [Sideloadly](https://sideloadly.io/) and your own Apple ID.
+3. If Apple says `com.mingsheng.app` is unavailable, change the bundle id in Sideloadly to one of your own, such as `com.yourname.mingsheng`.
+4. On the iPhone, turn on **Settings → Privacy & Security → Developer Mode**, restart, and trust the Apple ID under **Settings → General → VPN & Device Management**.
+
+The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.
+
+## How long it stays installed
+
+Apple does not give a free Apple ID a year-long iPhone install. These are the real choices.
+
+| Method | How long it launches | SharePlay | Cost | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| Apple Developer Program | 1 year, then renew the profile | Yes | $99 / year | The supported path. Also unlocks the 12 GB memory entitlement so an iPhone can load `Qwen3-ASR-1.7B` 4-bit. |
+| Free Apple ID, installed from Xcode | 7 days | No | Free | `make ios-deploy-free`. On day 8 the icon is still there but iOS refuses to open it until you install again from the Mac. At most 3 apps at once. Use your own bundle id, such as `com.yourname.mingsheng`. |
+| [AltStore](https://altstore.io) or [SideStore](https://sidestore.io) | Still a 7-day signature, refreshed for you | No | Free | This is the practical way to *keep* a free install. AltStore refreshes when the iPhone and your computer are on the same Wi-Fi. SideStore refreshes on the phone after a one-time pairing, so the computer can stay off. If a refresh is missed, the app stops opening until the next one. The 3-app cap includes the store app. Build an IPA with `make ios-build` and the personal-team flag, then sideload that IPA. Do not use a stranger's enterprise certificate; those get revoked and you are handing them the app. |
+| TrollStore | Stays installed | No extra Apple signing | Free | Only on iOS versions with the CoreTrust bug (through 17.0, not 17.0.1 or later, and not current iOS 18 or 26). If the phone is already on a supported version, this is the one free install that does not expire. It is not available for a phone on a current system. |
+| Apple Silicon Mac app | Stays | SharePlay only if the Mac build is signed with a paid team | Free for local use | Run it from Xcode, or export an ad-hoc signed app. There is no 7-day clock. Use this Mac as the dinner screen, and the phone only if you want it at the table. |
+
+The browser large screen does not depend on any of this. A free 7-day iPhone install can still serve captions to a laptop or a television browser for as long as that install launches.
+
+EU alternative app marketplaces are not a free bypass. Listing an app there still requires a paid developer account.
+
+## License
+
+[GNU AGPL v3.0 or later](LICENSE).
