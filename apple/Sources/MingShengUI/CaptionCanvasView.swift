@@ -302,8 +302,9 @@ public final class CaptionViewModel: ObservableObject {
 public struct CaptionCanvasView: View {
     @StateObject private var vm: CaptionViewModel
 
-    public init(viewModel: CaptionViewModel = CaptionViewModel()) {
-        _vm = StateObject(wrappedValue: viewModel)
+    @MainActor
+    public init(viewModel: CaptionViewModel? = nil) {
+        _vm = StateObject(wrappedValue: viewModel ?? CaptionViewModel())
     }
 
     private var surface: Color { vm.isDarkMode ? Color(hex: "#141619") : Color(hex: "#F8F7F4") }
