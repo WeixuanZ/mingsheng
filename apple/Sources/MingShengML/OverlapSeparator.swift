@@ -28,12 +28,13 @@ actor OverlapSeparator {
         }
         let target = Self.rms(Array(padded.prefix(original)))
         guard let array = try? MLMultiArray(shape: [1, length as NSNumber], dataType: .float32) else { return nil }
+        let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
         for index in 0..<length {
-            array[index as NSNumber] = NSNumber(value: padded[index])
+            pointer[index] = padded[index]
         }
         let features = try? MLDictionaryFeatureProvider(dictionary: ["wave": MLFeatureValue(multiArray: array)])
         guard let features,
-              let output = try? model.prediction(from: features),
+              let output = try? await model.prediction(from: features),
               let tracks = output.featureValue(for: "tracks")?.multiArrayValue else { return nil }
         let pair = Self.read(tracks, count: original)
         guard pair.count == 2 else { return nil }
@@ -63,7 +64,7 @@ actor OverlapSeparator {
         let task = Task { () -> URL? in
             guard let source = try? await ModelMirror.ensureMossPackage(progress: progress) else { return nil }
             progress(nil, "准备中")
-            guard let built = try? MLModel.compileModel(at: source) else { return nil }
+            guard let built = try? await MLModel.compileModel(at: source) else { return nil }
             let kept = source.deletingLastPathComponent().appendingPathComponent("MossFormer2.mlmodelc")
             let files = FileManager.default
             if files.fileExists(atPath: kept.path) {
