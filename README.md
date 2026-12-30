@@ -155,14 +155,24 @@ cd apple && xcodegen generate && open MingSheng.xcodeproj
 
 A free Apple ID can install the iPhone app, but not for long, and not with every feature. See [How long it stays installed](#how-long-it-stays-installed). SharePlay and the 12 GB memory entitlement need the paid developer program. The browser large screen works without them.
 
-## Install the Actions IPA with Sideloadly
+## Install
 
-GitHub Actions builds an iPhone IPA on an Apple Silicon runner. The file is not signed with an Apple team. It also omits SharePlay and the extra memory entitlement, because a free Apple ID cannot sign those.
+A tag `v1.2.3` publishes a [GitHub Release](https://github.com/WeixuanZ/mingsheng/releases). The tag must match `MARKETING_VERSION` in [`apple/project.yml`](apple/project.yml). The release file is `MingSheng-v1.2.3-iphone.ipa`, with `SHA256SUMS`. It is ad-hoc signed, so Sideloadly replaces the signature with your Apple ID. SharePlay and the extra memory entitlement are omitted, because a free Apple ID cannot sign those.
 
-1. Open the [iPhone IPA](https://github.com/WeixuanZ/mingsheng/actions/workflows/iphone.yml) workflow and download the `MingSheng-iphone` artifact.
-2. Unzip it. Install `MingSheng.ipa` with [Sideloadly](https://sideloadly.io/) and your own Apple ID.
+1. Download the `.ipa` from the latest release. Do not use the Actions artifact for a version you want to keep; those expire after 14 days.
+2. Install it with [Sideloadly](https://sideloadly.io/) and your own Apple ID.
 3. If Apple says `com.mingsheng.app` is unavailable, change the bundle id in Sideloadly to one of your own, such as `com.yourname.mingsheng`.
 4. On the iPhone, turn on **Settings → Privacy & Security → Developer Mode**, restart, and trust the Apple ID under **Settings → General → VPN & Device Management**.
+
+The [iPhone IPA](https://github.com/WeixuanZ/mingsheng/actions/workflows/iphone.yml) workflow still builds every push to `main`. Use that only to try the latest commit.
+
+To publish:
+
+```bash
+# set MARKETING_VERSION in apple/project.yml to the same number, commit, then
+git tag v1.0.0
+git push origin v1.0.0
+```
 
 The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.
 
