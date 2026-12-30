@@ -326,7 +326,6 @@ public enum ModelMirror {
         FluidFolder(id: "vad", title: "Silero", detail: "语音活动检测", folder: "silero-vad-coreml", hint: "vad"),
         FluidFolder(id: "sortformer", title: "Sortformer", detail: "说话人分离", folder: "sortformer", hint: "sortformer"),
         FluidFolder(id: "campplus", title: "CAM++", detail: "声纹", folder: "campplus-coreml", hint: "camp"),
-        FluidFolder(id: "localvqe", title: "LocalVQE", detail: "降噪", folder: "localvqe-coreml", hint: "localvqe"),
     ]
 
     private static func modelDirectory(folder: String, hint: String, under root: URL) -> URL {

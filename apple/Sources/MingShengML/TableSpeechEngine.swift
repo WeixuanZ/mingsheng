@@ -81,7 +81,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var spans: [SpeechSpan] = []
     private var embedder: CampPlusEmbedder?
     private let separator = OverlapSeparator()
-    private var cleaner: LocalVqeStream?
     private var trackVoice: [Int: [Float]] = [:]
     private var trackAlias: [Int: Int] = [:]
     private var lockChain: Task<Void, Never>?
@@ -226,12 +225,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         if embedder == nil {
             embedder = try? await CampPlusEmbedder.load(progressHandler: fluidProgress("CAM++"))
         }
-        if cleaner == nil {
-            let config = LocalVqeConfig(variant: .v12, chunk: .batch256ms, computeUnits: .cpuOnly)
-            if let manager = try? await LocalVqeManager(config: config, progressHandler: fluidProgress("LocalVQE")) {
-                cleaner = try? await manager.makeStream()
-            }
-        }
         let separator = self.separator
         Task { [weak self] in
             await separator.prepare { fraction, note in
@@ -317,14 +310,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         }
     }
 
-    /// Room tone does not go through the cleaner. A voice louder than the room does.
+    /// Room tone does not open a line. A voice louder than the room does.
     private func ingest(_ samples: [Float]) async {
         observeLevel(samples)
         let active = mix.speaking || Self.isForeground(samples, floor: noiseFloor)
-        let clean = active ? await cleaned(samples) : samples
-        guard !clean.isEmpty else { return }
-        noteSpeakers(clean, run: active)
-        await feed(mix, samples: clean)
+        guard !samples.isEmpty else { return }
+        noteSpeakers(samples, run: active)
+        await feed(mix, samples: samples)
     }
 
     private func observeLevel(_ samples: [Float]) {
@@ -347,16 +339,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         var energy: Float = 0
         for sample in samples { energy += sample * sample }
         return sqrt(energy / Float(samples.count))
-    }
-
-    private func cleaned(_ samples: [Float]) async -> [Float] {
-        guard let cleaner else { return samples }
-        lock.lock()
-        let behind = lockingSeconds + Double(pendingIn.count) / 16_000
-        lock.unlock()
-        guard behind < 1.5 else { return samples }
-        let silence = [Float](repeating: 0, count: samples.count)
-        return (try? await cleaner.enhance(mic: samples, reference: silence)) ?? samples
     }
 
     private func reportLag() {

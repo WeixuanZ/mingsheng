@@ -27,16 +27,15 @@ The moving tail is **Paraformer**, rerun on the words so far. It is the batch mo
 
 A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills in the tail while they are still talking. Qwen3-ASR replaces it when they pause. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
 
-LocalVQE cleans the microphone on the CPU, and only while someone is actually louder than the room. Steady noise and a distant voice do not open a line and do not go through the cleaner. A voice at the table does, including a quiet one, because it sits above the room. The room level is learned while nobody close is speaking. Sortformer uses its balanced setting, so a voice is less likely to change identity. The locked line is recognized while that voice is being matched, instead of one after the other. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. When two people overlap for about a second, MossFormer2 splits them. Three or more at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
+The phone learns how loud the room is while nobody close is speaking. Steady noise and a distant voice do not open a line. A voice at the table does, including a quiet one, because it sits above the room. There is no separate denoiser. The one in this stack needs a loudspeaker reference, and feeding it silence made speech worse and slower. MossFormer2 is the separation model, and it runs only when two voices overlap for about a second. Sortformer uses its balanced setting, so a voice is less likely to change identity. The locked line is recognized while that voice is being matched, instead of one after the other. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. Three or more voices at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
 
 ```mermaid
 flowchart TD
-  mic[Microphone] --> floor{Louder than the room?}
-  floor -->|no| vad[Silero VAD]
-  floor -->|yes| vqe[LocalVQE]
-  vqe --> vad
-  vad --> preview[Paraformer writes the live line]
-  vad --> slots[Sortformer marks who is speaking]
+  mic[Microphone] --> vad[Silero VAD]
+  vad --> floor{Louder than the room?}
+  floor -->|no| idle[No line]
+  floor -->|yes| preview[Paraformer writes the live line]
+  floor -->|yes| slots[Sortformer marks who is speaking]
   slots --> keep{Second voice lasts at least half a second?}
   keep -->|no| one[Keep the whole sentence]
   keep -->|yes| over{They overlap for about a second?}
@@ -70,7 +69,7 @@ A personal model is optional, and it is not applied to Qwen3-ASR. The phone list
 | Apple TV, or a Mac / iPad that joined SharePlay | Display only | No model. |
 | Any browser on the Wi-Fi | Display only | No model. |
 
-Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD and LocalVQE. CAM++ compares a stretch with the voices already heard, so a slot number can change without changing the name. A name you tap is remembered for that voice.
+Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD. CAM++ compares a stretch with the voices already heard, so a slot number can change without changing the name. A name you tap is remembered for that voice.
 
 The phone mixes every channel of its microphone into one stream. Sortformer separates speakers on that stream. It does not use a second microphone.
 
@@ -194,8 +193,8 @@ To publish:
 
 ```bash
 # set MARKETING_VERSION in apple/project.yml to the same number, commit, then
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.
