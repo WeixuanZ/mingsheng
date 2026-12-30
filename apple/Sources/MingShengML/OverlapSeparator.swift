@@ -45,7 +45,7 @@ actor OverlapSeparator {
         if let loaded, loaded.seconds == seconds { return loaded.model }
         guard let compiled = await package(progress: { _, _ in }) else { return nil }
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuAndGPU
+        configuration.computeUnits = .cpuAndNeuralEngine
         if #available(iOS 18.0, macOS 15.0, *) {
             configuration.functionName = "s\(seconds)"
         } else {

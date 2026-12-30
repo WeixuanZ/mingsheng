@@ -75,6 +75,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     private var pendingIn: [Float] = []
     private var mix = Stream()
+    private var noiseFloor: Float = 0.01
+    private var sortformerHeld = 0
     private var nextSample = 0
     private var spans: [SpeechSpan] = []
     private var embedder: CampPlusEmbedder?
@@ -315,12 +317,36 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         }
     }
 
-    /// Noise is reduced before anyone is recognized. The live line does not wait for the locked text.
+    /// Room tone does not go through the cleaner. A voice louder than the room does.
     private func ingest(_ samples: [Float]) async {
-        let clean = await cleaned(samples)
+        observeLevel(samples)
+        let active = mix.speaking || Self.isForeground(samples, floor: noiseFloor)
+        let clean = active ? await cleaned(samples) : samples
         guard !clean.isEmpty else { return }
-        noteSpeakers(clean)
+        noteSpeakers(clean, run: active)
         await feed(mix, samples: clean)
+    }
+
+    private func observeLevel(_ samples: [Float]) {
+        let level = Self.rms(samples)
+        if level < noiseFloor {
+            noiseFloor = 0.8 * noiseFloor + 0.2 * level
+        } else if level < noiseFloor * 2.8 {
+            noiseFloor = 0.98 * noiseFloor + 0.02 * level
+        }
+        noiseFloor = min(max(noiseFloor, 0.001), 0.08)
+    }
+
+    /// About 9 dB above the room, and not a whisper of the noise itself.
+    static func isForeground(_ samples: [Float], floor: Float) -> Bool {
+        rms(samples) >= max(floor * 2.8, 0.007)
+    }
+
+    static func rms(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        var energy: Float = 0
+        for sample in samples { energy += sample * sample }
+        return sqrt(energy / Float(samples.count))
     }
 
     private func cleaned(_ samples: [Float]) async -> [Float] {
@@ -346,10 +372,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         onEvent?(.sessionControl(action: String(format: "pace %.1f", behind)))
     }
 
-    private func noteSpeakers(_ samples: [Float]) {
+    private func noteSpeakers(_ samples: [Float], run: Bool) {
         guard let sortformer else { return }
         do {
             sortformer.addAudio(samples)
+            sortformerHeld += samples.count
+            guard run || sortformerHeld >= 8_000 else { return }
+            sortformerHeld = 0
             guard let update = try sortformer.process() else { return }
             spans.removeAll { $0.tentative }
             for segment in update.finalizedSegments {
@@ -403,20 +432,35 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                 return
             }
             stream.state = result.state
-            if result.event?.kind == .speechStart, !stream.speaking {
+            let foreground = Self.isForeground(chunk, floor: noiseFloor)
+            if result.event?.kind == .speechStart {
+                stream.vadOpen = true
+            }
+            if result.event?.kind == .speechEnd {
+                stream.vadOpen = false
+            }
+            if stream.vadOpen, !stream.speaking, foreground {
                 openTurn(stream)
                 stream.sampleOrigin = chunkStart
+                stream.belowFloor = 0
             }
             if stream.speaking {
-                stream.utterance.append(contentsOf: chunk)
-                stream.sincePreview += chunk.count
+                if foreground {
+                    stream.belowFloor = 0
+                    stream.utterance.append(contentsOf: chunk)
+                    stream.sincePreview += chunk.count
+                } else {
+                    stream.belowFloor += chunk.count
+                }
             }
-            if result.event?.kind == .speechEnd, stream.speaking {
+            if stream.speaking, !stream.vadOpen || stream.belowFloor >= 9_600 {
                 scheduleClose(stream)
             } else if stream.utterance.count >= maxUtteranceSamples {
                 scheduleClose(stream)
-                openTurn(stream)
-                stream.sampleOrigin = cursor
+                if stream.vadOpen, foreground {
+                    openTurn(stream)
+                    stream.sampleOrigin = cursor
+                }
             } else if stream.speaking, !previewBusy, stream.sincePreview >= previewStride(stream) {
                 previewBusy = true
                 stream.sincePreview = 0
@@ -476,7 +520,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let started = ContinuousClock.now
         let hypothesis: String
         do {
-            hypothesis = try await paraformer.transcribe(audio: Self.forRecognition(audio))
+            hypothesis = try await paraformer.transcribe(audio: Self.forRecognition(audio, floor: noiseFloor))
         } catch {
             return
         }
@@ -517,22 +561,23 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         stream.utterance.count > 16_000 * 4 ? 16_000 : previewStride
     }
 
-    /// Quiet edges make the recognizer invent words. A quiet voice is raised, a loud one is left alone.
-    static func forRecognition(_ audio: [Float]) -> [Float] {
+    /// Quiet edges, and anything sitting at the room level, make the recognizer invent words.
+    static func forRecognition(_ audio: [Float], floor: Float) -> [Float] {
         guard audio.count > 1_600 else { return audio }
-        let trimmed = trimQuietEdges(audio)
+        let trimmed = trimQuietEdges(audio, floor: floor)
         let speech = trimmed.count >= 3_200 ? trimmed : audio
         return leveled(speech)
     }
 
-    private static func trimQuietEdges(_ audio: [Float]) -> [Float] {
+    private static func trimQuietEdges(_ audio: [Float], floor: Float) -> [Float] {
         let frame = 320
+        let gate = max(0.008, floor * 2.2)
         func loud(_ start: Int) -> Bool {
             let end = min(audio.count, start + frame)
             guard end > start else { return false }
             var energy: Float = 0
             for index in start..<end { energy += audio[index] * audio[index] }
-            return sqrt(energy / Float(end - start)) > 0.008
+            return sqrt(energy / Float(end - start)) > gate
         }
         var first = 0
         while first + frame < audio.count, !loud(first) { first += frame }
@@ -556,7 +601,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     /// Overlap stays on Qwen. A known personal model waits its turn. Everyone else is recognized while the voice is matched.
     private func transcribe(_ piece: Piece) async -> (speaker: Int, text: String, decoder: String) {
-        let speech = Self.forRecognition(piece.audio)
+        let speech = Self.forRecognition(piece.audio, floor: noiseFloor)
         if piece.overlap {
             let decoded = await lockText(speech, speakerId: nil)
             return (canonical(piece.speaker), decoded.text, decoded.decoder)
@@ -1040,6 +1085,8 @@ private final class Stream {
     var state: VadStreamState?
     var utterance: [Float] = []
     var speaking = false
+    var vadOpen = false
+    var belowFloor = 0
     var sincePreview = 0
     var track = 0
     var overlap = false

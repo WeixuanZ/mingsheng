@@ -27,12 +27,14 @@ The moving tail is **Paraformer**, rerun on the words so far. It is the batch mo
 
 A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills in the tail while they are still talking. Qwen3-ASR replaces it when they pause. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
 
-LocalVQE cleans the microphone on the CPU, and only while the phone is keeping up. Quiet or unclear speech is kept: the voice detector is willing to open a line at a lower level, and a quiet sentence is raised before it is read. Sortformer uses its balanced setting, so a voice is less likely to change identity. The locked line is recognized while that voice is being matched, instead of one after the other. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. When two people overlap for about a second, MossFormer2 splits them. Three or more at the same moment stay mixed. An unsure match stays marked 同时说话.
+LocalVQE cleans the microphone on the CPU, and only while someone is actually louder than the room. Steady noise and a distant voice do not open a line and do not go through the cleaner. A voice at the table does, including a quiet one, because it sits above the room. The room level is learned while nobody close is speaking. Sortformer uses its balanced setting, so a voice is less likely to change identity. The locked line is recognized while that voice is being matched, instead of one after the other. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. When two people overlap for about a second, MossFormer2 splits them. Three or more at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
 
 ```mermaid
 flowchart TD
-  mic[Microphone] --> vqe[LocalVQE]
-  vqe --> vad[Silero VAD]
+  mic[Microphone] --> floor{Louder than the room?}
+  floor -->|no| vad[Silero VAD]
+  floor -->|yes| vqe[LocalVQE]
+  vqe --> vad
   vad --> preview[Paraformer writes the live line]
   vad --> slots[Sortformer marks who is speaking]
   slots --> keep{Second voice lasts at least half a second?}
