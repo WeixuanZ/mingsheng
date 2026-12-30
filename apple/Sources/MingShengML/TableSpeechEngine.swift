@@ -61,6 +61,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var spans: [SpeechSpan] = []
     private var embedder: CampPlusEmbedder?
     private let separator = OverlapSeparator()
+    private var cleaner: LocalVqeStream?
+    private var trackVoice: [Int: [Float]] = [:]
+    private var lockChain: Task<Void, Never>?
+    private var lockingSeconds: Double = 0
+    private var previewBusy = false
+    private var lastReportedLag = -1.0
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
     private var utteranceAudio: [String: [Float]] = [:]
@@ -75,7 +81,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     /// Paraformer's decoder accepts a bounded number of frames, so a turn closes before that.
     private let maxUtteranceSamples = 16_000 * 8
-    private let previewStride = 9_600
+    private let previewStride = 6_400
 
     public init(tier: HardwareTier = .detectCurrent()) {
         self.tier = tier
@@ -204,6 +210,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         if embedder == nil {
             embedder = try? await CampPlusEmbedder.load(progressHandler: fluidProgress("CAM++"))
         }
+        if cleaner == nil {
+            let config = LocalVqeConfig(variant: .v12, chunk: .batch256ms, computeUnits: .cpuAndGPU)
+            if let manager = try? await LocalVqeManager(config: config, progressHandler: fluidProgress("LocalVQE")) {
+                cleaner = try? await manager.makeStream()
+            }
+        }
         let separator = self.separator
         Task { [weak self] in
             await separator.prepare { fraction, note in
@@ -265,15 +277,36 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             if !chunk.isEmpty {
                 await ingest(chunk)
             }
+            reportLag()
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
     }
 
-    /// The microphone always reaches VAD and the recognizers. Sortformer only decides
-    /// which voice owns each part of the utterance, so a late diarizer cannot hide the words.
+    /// Noise is reduced before anyone is recognized. The live line does not wait for the locked text.
     private func ingest(_ samples: [Float]) async {
-        noteSpeakers(samples)
-        await feed(mix, samples: samples)
+        let clean = await cleaned(samples)
+        guard !clean.isEmpty else { return }
+        noteSpeakers(clean)
+        await feed(mix, samples: clean)
+    }
+
+    private func cleaned(_ samples: [Float]) async -> [Float] {
+        guard let cleaner else { return samples }
+        let silence = [Float](repeating: 0, count: samples.count)
+        return (try? await cleaner.enhance(mic: samples, reference: silence)) ?? samples
+    }
+
+    private func reportLag() {
+        lock.lock()
+        let pending = pendingIn.count
+        let locking = lockingSeconds
+        lock.unlock()
+        let behind = Double(pending) / 16_000 + locking
+        let shown = behind >= 1 ? behind : 0
+        let previous = lastReportedLag >= 1 ? lastReportedLag : 0
+        guard abs(shown - previous) >= 0.8 || (shown >= 1) != (previous >= 1) else { return }
+        lastReportedLag = behind
+        onEvent?(.sessionControl(action: String(format: "pace %.1f", behind)))
     }
 
     private func noteSpeakers(_ samples: [Float]) {
@@ -342,13 +375,20 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                 stream.sincePreview += chunk.count
             }
             if result.event?.kind == .speechEnd, stream.speaking {
-                await closeTurn(stream)
+                scheduleClose(stream)
             } else if stream.utterance.count >= maxUtteranceSamples {
-                await closeTurn(stream)
+                scheduleClose(stream)
                 openTurn(stream)
                 stream.sampleOrigin = cursor
-            } else if stream.speaking, stream.sincePreview >= previewStride {
-                await preview(stream)
+            } else if stream.speaking, !previewBusy, stream.sincePreview >= previewStride {
+                previewBusy = true
+                stream.sincePreview = 0
+                let audio = stream.utterance
+                let turnId = stream.turnId
+                Task { [weak self] in
+                    await self?.preview(stream, audio: audio, turnId: turnId)
+                    self?.previewBusy = false
+                }
             }
         }
     }
@@ -365,12 +405,37 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         lock.lock()
         turnTracks[stream.turnId] = stream.track
         lock.unlock()
+        emit(stream: stream, committed: "", tentative: "…", isFinal: false, started: stream.started)
     }
 
-    private func preview(_ stream: Stream) async {
-        guard let paraformer else { return }
+    private func scheduleClose(_ stream: Stream) {
+        let job = PendingTurn(
+            audio: stream.utterance,
+            origin: stream.sampleOrigin,
+            turnId: stream.turnId,
+            spans: spans
+        )
+        stream.speaking = false
+        stream.utterance.removeAll(keepingCapacity: true)
         stream.sincePreview = 0
-        let audio = stream.utterance
+        stream.stabilizer.reset()
+        guard job.audio.count > 1_600 else { return }
+        lock.lock()
+        lockingSeconds += Double(job.audio.count) / 16_000
+        lock.unlock()
+        let prior = lockChain
+        lockChain = Task { [weak self] in
+            await prior?.value
+            await self?.closeTurn(job)
+            guard let self else { return }
+            self.lock.lock()
+            self.lockingSeconds = max(0, self.lockingSeconds - Double(job.audio.count) / 16_000)
+            self.lock.unlock()
+        }
+    }
+
+    private func preview(_ stream: Stream, audio: [Float], turnId: String) async {
+        guard stream.speaking, stream.turnId == turnId, let paraformer else { return }
         let started = ContinuousClock.now
         let hypothesis: String
         do {
@@ -378,6 +443,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         } catch {
             return
         }
+        guard stream.speaking, stream.turnId == turnId else { return }
         let trimmed = hypothesis.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let update = stream.stabilizer.ingest(hypothesis: trimmed)
@@ -409,31 +475,36 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         return true
     }
 
-    private func closeTurn(_ stream: Stream) async {
-        let audio = stream.utterance
-        let origin = stream.sampleOrigin
+    private func closeTurn(_ job: PendingTurn) async {
+        let audio = job.audio
+        let origin = job.origin
         let started = ContinuousClock.now
-        stream.speaking = false
-        stream.utterance.removeAll(keepingCapacity: true)
-        stream.sincePreview = 0
-        stream.stabilizer.reset()
-        guard audio.count > 1_600 else { return }
-        let pieces = await pieces(of: audio, origin: origin)
+        let pieces = await pieces(of: audio, origin: origin, spans: job.spans)
         for (index, piece) in pieces.enumerated() {
             guard piece.audio.count > 1_600 else { continue }
             if index > 0 { turnSerial += 1 }
-            stream.track = piece.speaker
-            stream.overlap = piece.overlap
-            stream.overlapNames = piece.names
-            stream.turnId = index == 0 ? stream.turnId : "t-\(turnSerial)-\(piece.speaker)"
+            var speaker = piece.speaker
+            if !piece.overlap {
+                speaker = await stableTrack(speaker, audio: piece.audio)
+            }
+            let turnId = index == 0 ? job.turnId : "t-\(turnSerial)-\(speaker)"
             lock.lock()
-            turnTracks[stream.turnId] = piece.speaker
+            turnTracks[turnId] = speaker
             lock.unlock()
-            remember(stream.turnId, piece.audio)
-            let speakerId = piece.overlap ? nil : binder.speakerId(for: piece.speaker)
+            remember(turnId, piece.audio)
+            let speakerId = piece.overlap ? nil : binder.speakerId(for: speaker)
             let text = lockText(piece.audio, speakerId: speakerId)
             guard !text.isEmpty else { continue }
-            emit(stream: stream, committed: text, tentative: "", isFinal: true, started: started)
+            emitLine(
+                turnId: turnId,
+                track: speaker,
+                overlap: piece.overlap,
+                names: piece.names,
+                committed: text,
+                tentative: "",
+                isFinal: true,
+                started: started
+            )
         }
     }
 
@@ -455,7 +526,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         var names: [String]
     }
 
-    private func pieces(of audio: [Float], origin: Int) async -> [Piece] {
+    private func pieces(of audio: [Float], origin: Int, spans: [SpeechSpan]) async -> [Piece] {
         let end = origin + audio.count
         let hit = spans.filter { $0.end > origin && $0.start < end }
         guard !hit.isEmpty else {
@@ -700,17 +771,38 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         isFinal: Bool,
         started: ContinuousClock.Instant
     ) {
+        emitLine(
+            turnId: stream.turnId,
+            track: stream.track,
+            overlap: stream.overlap,
+            names: stream.overlap ? stream.overlapNames : [],
+            committed: committed,
+            tentative: tentative,
+            isFinal: isFinal,
+            started: started
+        )
+    }
+
+    private func emitLine(
+        turnId: String,
+        track: Int,
+        overlap: Bool,
+        names: [String],
+        committed: String,
+        tentative: String,
+        isFinal: Bool,
+        started: ContinuousClock.Instant
+    ) {
         let profile = binder.resolveSpeaker(
-            trackId: stream.track,
+            trackId: track,
             audioChannel: 1,
             durationSeconds: 0,
-            isOverlap: stream.overlap,
+            isOverlap: overlap,
             embedding: nil
         )
-        let names = stream.overlap ? stream.overlapNames : []
         let elapsed = max(0, Int(started.duration(to: .now) / .milliseconds(1)))
         let turn = CaptionTurn(
-            turnId: stream.turnId,
+            turnId: turnId,
             seq: turnSerial,
             speakerId: profile.id,
             speakerName: names.count > 1 ? names.joined(separator: " · ") : profile.name,
@@ -718,12 +810,36 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             committedText: committed,
             tentativeText: tentative,
             isFinal: isFinal,
-            isOverlap: stream.overlap,
+            isOverlap: overlap,
             overlapSpeakers: names,
             audioChannel: 1,
             latencyMs: elapsed
         )
         onEvent?(.captionUpsert(turn))
+    }
+
+    /// Keep a voice on the same slot when Sortformer swaps the index.
+    private func stableTrack(_ track: Int, audio: [Float]) async -> Int {
+        guard audio.count >= 8_000, let embedder else { return track }
+        guard let vector = try? await embedder.embed(audio: audio) else { return track }
+        var bestTrack = track
+        var bestScore = trackVoice[track].map { CampPlusEmbedder.cosine(vector, $0) } ?? 0
+        let own = bestScore
+        for (other, reference) in trackVoice where other != track {
+            let score = CampPlusEmbedder.cosine(vector, reference)
+            if score > bestScore {
+                bestScore = score
+                bestTrack = other
+            }
+        }
+        let chosen = (bestTrack != track && bestScore >= 0.62 && bestScore > own + 0.08) ? bestTrack : track
+        if let old = trackVoice[chosen], old.count == vector.count {
+            let mixed = zip(old, vector).map { 0.8 * $0 + 0.2 * $1 }
+            trackVoice[chosen] = AnchorSlotBinder.l2Normalize(mixed)
+        } else {
+            trackVoice[chosen] = vector
+        }
+        return chosen
     }
 
     private func name(for track: Int) -> String {
@@ -753,6 +869,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         )
         onEvent?(.captionUpsert(turn))
     }
+}
+
+private struct PendingTurn {
+    var audio: [Float]
+    var origin: Int
+    var turnId: String
+    var spans: [SpeechSpan]
 }
 
 private struct SpeechSpan {

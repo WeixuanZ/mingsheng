@@ -27,6 +27,7 @@ public final class CaptionViewModel: ObservableObject {
     @Published public var isPaused: Bool = false
     @Published public var isAutoScrollPaused: Bool = false
     @Published public var statusText: String
+    @Published public var behindSeconds: Double = 0
     @Published public var reassigningTurn: CaptionTurn?
     @Published public var showBigScreen: Bool = false
     @Published public var browserURL: String?
@@ -294,6 +295,13 @@ public final class CaptionViewModel: ObservableObject {
     private func apply(_ message: CompanionMessage, fromShare: Bool) {
         switch message {
         case let .sessionControl(action):
+            if action.hasPrefix("pace ") {
+                behindSeconds = Double(action.dropFirst(5)) ?? 0
+                if !isPaused, statusText != "下载中", statusText != "下载失败" {
+                    statusText = behindSeconds >= 1 ? "处理中" : (isRemoteDisplay ? "显示中" : "正在听")
+                }
+                return
+            }
             isPaused = action == "pause"
             statusText = isPaused ? "已暂停" : (isRemoteDisplay ? "显示中" : "正在听")
             if !fromShare { relay(message, fromShare: true) }
@@ -502,16 +510,19 @@ public struct CaptionCanvasView: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             Circle()
-                .fill(vm.isPaused ? Color(hex: "#F5B841") : Color(hex: "#5ED4B3"))
+                .fill(vm.isPaused || vm.behindSeconds >= 1 ? Color(hex: "#F5B841") : Color(hex: "#5ED4B3"))
                 .frame(width: 8, height: 8)
-            Text(vm.statusText)
+            Text(statusLabel)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(ink)
                 .lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: 4)
-            icon("textformat.size.smaller", label: "减小字号", action: vm.decreaseFont)
-            icon("textformat.size.larger", label: "增大字号", action: vm.increaseFont)
+            HStack(spacing: 0) {
+                icon("minus", label: "减小字号", chrome: false, action: vm.decreaseFont)
+                icon("plus", label: "增大字号", chrome: false, action: vm.increaseFont)
+            }
+            .overlay(Capsule().stroke(mute.opacity(0.35), lineWidth: 1))
             icon(vm.isDarkMode ? "sun.max" : "moon", label: vm.isDarkMode ? "浅色模式" : "深色模式") {
                 vm.isDarkMode.toggle()
             }
@@ -528,10 +539,18 @@ public struct CaptionCanvasView: View {
         .padding(.vertical, verticalSizeClass == .compact ? 4 : 8)
     }
 
+    private var statusLabel: String {
+        if vm.behindSeconds >= 1, !vm.isPaused, vm.statusText == "处理中" {
+            return "处理中 \(Int(vm.behindSeconds.rounded()))s"
+        }
+        return vm.statusText
+    }
+
     private func icon(
         _ system: String,
         label: String,
         prominent: Bool = false,
+        chrome: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -540,7 +559,7 @@ public struct CaptionCanvasView: View {
                 .frame(width: 34, height: 34)
                 .foregroundStyle(prominent ? surface : ink)
                 .background(prominent ? ink : Color.clear, in: Circle())
-                .overlay(Circle().stroke(mute.opacity(prominent ? 0 : 0.35), lineWidth: 1))
+                .overlay(Circle().stroke(mute.opacity(chrome && !prominent ? 0.35 : 0), lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -551,69 +570,67 @@ public struct CaptionCanvasView: View {
     }
 
     private var bigScreenSheet: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("大屏")
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(ink)
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("大屏")
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(ink)
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("同播共享")
-                        .font(.system(size: 22, weight: .bold))
-                    Text("FaceTime")
-                        .font(.system(size: 17))
-                        .foregroundStyle(mute)
-                    if let shareHint = vm.shareHint {
-                        Text(shareHint)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color(hex: "#9E3600"))
-                    }
-                    HStack(spacing: 10) {
-                        Button("开始共享") { Task { await vm.beginSharePlay() } }
-                            .buttonStyle(.borderedProminent)
-                        Button("停止共享") { vm.endSharePlay() }
-                            .buttonStyle(.bordered)
-                    }
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-
-                #if os(iOS)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("浏览器")
-                        .font(.system(size: 22, weight: .bold))
-                    Text("Wi-Fi")
-                        .font(.system(size: 17))
-                        .foregroundStyle(mute)
-                    if let browserURL = vm.browserURL {
-                        Text(browserURL)
-                            .font(.system(size: 22, weight: .semibold, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("同播共享")
+                            .font(.system(size: 20, weight: .semibold))
                             .foregroundStyle(ink)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("FaceTime")
+                            .font(.system(size: 16))
+                            .foregroundStyle(mute)
+                        if let shareHint = vm.shareHint {
+                            Text(shareHint)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#9E3600"))
+                        }
+                        sheetButton("开始共享", filled: true) { Task { await vm.beginSharePlay() } }
+                        sheetButton("停止共享", filled: false) { vm.endSharePlay() }
                     }
-                    if let browserError = vm.browserError {
-                        Text(browserError).foregroundStyle(Color(hex: "#9E3600"))
-                    }
-                    Button(vm.browserURL == nil ? "打开" : "关闭") {
-                        vm.toggleBrowserDisplay()
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-                .padding(18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                #endif
-
-                Button("完成") { vm.showBigScreen = false }
-                    .font(.system(size: 18, weight: .semibold))
+                    .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    #if os(iOS)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("浏览器")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(ink)
+                        Text("Wi-Fi")
+                            .font(.system(size: 16))
+                            .foregroundStyle(mute)
+                        if let browserURL = vm.browserURL {
+                            Text(browserURL)
+                                .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(ink)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        if let browserError = vm.browserError {
+                            Text(browserError).foregroundStyle(Color(hex: "#9E3600"))
+                        }
+                        sheetButton(vm.browserURL == nil ? "打开" : "关闭", filled: true) {
+                            vm.toggleBrowserDisplay()
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    #endif
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, minHeight: 0, alignment: .topLeading)
+            sheetButton("完成", filled: true) { vm.showBigScreen = false }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surface.ignoresSafeArea())
@@ -707,11 +724,12 @@ private struct SpeakerSheet: View {
     @State private var draft = ""
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("这句话是谁说的？")
-                    .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(ink)
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("这句话是谁说的？")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(ink)
                 Text(turn.committedText + turn.tentativeText)
                     .font(.system(size: 18))
                     .foregroundStyle(mute)
@@ -753,12 +771,20 @@ private struct SpeakerSheet: View {
                     .font(.system(size: 18, weight: .semibold))
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                Button("取消") { vm.reassigningTurn = nil }
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        Button("取消") { vm.reassigningTurn = nil }
+            .font(.system(size: 17, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .foregroundStyle(surface)
+            .background(ink)
+            .clipShape(Capsule())
+            .buttonStyle(.plain)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surface.ignoresSafeArea())
@@ -782,27 +808,38 @@ public struct TurnRowView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button(action: onTapSpeaker) {
-                Text(turn.speakerName)
-                    .font(.system(size: max(18, fontSize * 0.38), weight: .bold))
-                    .foregroundStyle(speakerColor)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(speakerColor.opacity(0.16), in: Capsule())
+                HStack(spacing: 8) {
+                    Text(turn.speakerName)
+                        .font(.system(size: max(18, fontSize * 0.38), weight: .bold))
+                        .foregroundStyle(speakerColor)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(speakerColor.opacity(0.16), in: Capsule())
+                    if !turn.isFinal {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(speakerColor)
+                    }
+                }
             }
             .buttonStyle(.plain)
 
-            (
-                Text(turn.committedText)
-                    .foregroundStyle(speakerColor)
-                    .fontWeight(.medium)
-                +
-                Text(turn.tentativeText)
-                    .foregroundStyle(tentativeColor)
-            )
-            .font(.system(size: fontSize))
-            .lineSpacing(8)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            if turn.committedText.isEmpty, turn.tentativeText == "…" {
+                EmptyView()
+            } else {
+                (
+                    Text(turn.committedText)
+                        .foregroundStyle(speakerColor)
+                        .fontWeight(.medium)
+                    +
+                    Text(turn.tentativeText)
+                        .foregroundStyle(tentativeColor)
+                )
+                .font(.system(size: fontSize))
+                .lineSpacing(8)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if turn.isOverlap {
                 Text("同时说话")
