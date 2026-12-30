@@ -154,6 +154,7 @@ public final class CaptionViewModel: ObservableObject {
                 self.downloadFraction = update.fraction
                 self.statusText = "下载中"
                 self.hintText = "\(update.name) \(update.note)"
+                self.refreshModels()
             }
         }
         Task {
@@ -619,51 +620,73 @@ public struct CaptionCanvasView: View {
     }
 
     private var modelSheet: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("模型")
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(ink)
-                ForEach(vm.storedModels) { model in
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(model.title)
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(ink)
-                            Spacer()
-                            Text(model.ready ? byteText(model.bytes) : "未下载")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(mute)
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("模型")
+                        .font(.system(size: 32, weight: .bold))
+                        .foregroundStyle(ink)
+                    ForEach(vm.storedModels) { model in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(model.title)
+                                    .font(.system(size: 20, weight: .semibold))
+                                    .foregroundStyle(ink)
+                                Spacer(minLength: 12)
+                                Text(model.ready ? byteText(model.bytes) : "未下载")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(mute)
+                            }
+                            HStack {
+                                if !model.detail.isEmpty {
+                                    Text(model.detail)
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(mute)
+                                }
+                                Spacer(minLength: 8)
+                                if model.ready {
+                                    Button("删除") { vm.pendingDelete = model }
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(Color(hex: "#9E3600"))
+                                        .buttonStyle(.plain)
+                                }
+                            }
                         }
-                        if !model.detail.isEmpty {
-                            Text(model.detail)
-                                .font(.system(size: 16))
-                                .foregroundStyle(mute)
-                        }
-                        if model.ready {
-                            Button("删除") { vm.pendingDelete = model }
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(Color(hex: "#9E3600"))
-                                .buttonStyle(.plain)
-                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
                     }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
-                Button("重试") { vm.retryDownload() }
-                    .buttonStyle(.borderedProminent)
-                Button("完成") { vm.showModels = false }
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            VStack(spacing: 10) {
+                if vm.storedModels.contains(where: { !$0.ready }) || vm.statusText == "下载失败" {
+                    sheetButton("下载", filled: false) { vm.retryDownload() }
+                }
+                sheetButton("完成", filled: true) { vm.showModels = false }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surface.ignoresSafeArea())
         .onAppear { vm.refreshModels() }
+    }
+
+    private func sheetButton(_ title: String, filled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .foregroundStyle(filled ? surface : ink)
+                .background(filled ? ink : Color.clear)
+                .overlay(Capsule().stroke(ink.opacity(filled ? 0 : 0.45), lineWidth: 1))
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func byteText(_ bytes: Int64) -> String {

@@ -56,10 +56,9 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var vad: VadManager?
 
     private var pendingIn: [Float] = []
-    private var lanes: [Int: Stream] = [:]
-    private var laneFedUntil: [Int: Int] = [:]
-    private var seenSamples = 0
-    private var audioBuffer: [Float] = []
+    private var mix = Stream()
+    private var nextSample = 0
+    private var spans: [SpeechSpan] = []
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
     private var utteranceAudio: [String: [Float]] = [:]
@@ -124,7 +123,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             do {
                 try await loadFluidModels()
             } catch {
-                guard ModelMirror.shouldRetryOnMirror(error) else { throw error }
+                guard ModelRegistry.baseURL != ModelMirror.mirror else { throw error }
                 ModelMirror.useMirror()
                 emit(ModelFetchUpdate(name: "Qwen3-ASR", fraction: nil, note: "镜像"))
                 try await loadFluidModels()
@@ -253,94 +252,67 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             lock.unlock()
 
             if !chunk.isEmpty {
-                await separate(chunk)
+                await ingest(chunk)
             }
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
     }
 
-    /// Sortformer returns time ranges per speaker slot. Each slot gets only its own range,
-    /// so a second voice is a second line instead of one mixed caption.
-    private func separate(_ samples: [Float]) async {
-        seenSamples += samples.count
-        audioBuffer.append(contentsOf: samples)
-        let maxKeep = 16_000 * 20
-        if audioBuffer.count > maxKeep {
-            audioBuffer.removeFirst(audioBuffer.count - maxKeep)
-        }
-        let origin = seenSamples - audioBuffer.count
+    /// The microphone always reaches VAD and the recognizers. Sortformer only decides
+    /// which voice owns each part of the utterance, so a late diarizer cannot hide the words.
+    private func ingest(_ samples: [Float]) async {
+        noteSpeakers(samples)
+        await feed(mix, samples: samples)
+    }
+
+    private func noteSpeakers(_ samples: [Float]) {
         guard let sortformer else { return }
         do {
             sortformer.addAudio(samples)
             guard let update = try sortformer.process() else { return }
-            let segments = (update.finalizedSegments + update.tentativeSegments)
-                .filter { $0.endTime > $0.startTime }
-            let now = Float(seenSamples) / 16_000
-            let speakers = Set(segments.map(\.speakerIndex))
-            for speaker in speakers {
-                let mine = segments.filter { $0.speakerIndex == speaker }.sorted { $0.startTime < $1.startTime }
-                let from = laneFedUntil[speaker] ?? 0
-                var ranges: [(Int, Int)] = []
-                for segment in mine {
-                    let start = max(from, Int(segment.startTime * 16_000))
-                    let end = min(seenSamples, Int(segment.endTime * 16_000))
-                    guard end > start else { continue }
-                    if var last = ranges.last, start <= last.1 {
-                        last.1 = max(last.1, end)
-                        ranges[ranges.count - 1] = last
-                    } else {
-                        ranges.append((start, end))
-                    }
-                }
-                var pieces: [Float] = []
-                var fedEnd = from
-                for range in ranges {
-                    let lower = max(0, range.0 - origin)
-                    let upper = min(audioBuffer.count, range.1 - origin)
-                    guard upper > lower else { continue }
-                    pieces.append(contentsOf: audioBuffer[lower..<upper])
-                    fedEnd = max(fedEnd, range.1)
-                }
-                guard !pieces.isEmpty else { continue }
-                laneFedUntil[speaker] = fedEnd
-                let stream = lane(speaker)
-                let latest = mine[mine.count - 1]
-                let others = segments.filter {
-                    $0.speakerIndex != speaker && $0.endTime > latest.startTime && $0.startTime < latest.endTime
-                }
-                stream.overlap = !others.isEmpty
-                stream.overlapNames = others.map { name(for: $0.speakerIndex) }
-                await feed(stream, samples: pieces)
+            spans.removeAll { $0.tentative }
+            for segment in update.finalizedSegments {
+                addSpan(segment, tentative: false)
             }
-            for speaker in Array(lanes.keys) {
-                guard let stream = lanes[speaker], stream.speaking else { continue }
-                let latestEnd = segments.filter { $0.speakerIndex == speaker }.map(\.endTime).max() ?? 0
-                if now - latestEnd > 0.45 {
-                    await closeTurn(stream)
-                }
+            for segment in update.tentativeSegments {
+                addSpan(segment, tentative: true)
             }
+            let keepAfter = nextSample - 16_000 * 30
+            spans.removeAll { $0.end < keepAfter }
         } catch {
-            fail("说话人分离已停止。")
+            return
         }
     }
 
-    private func lane(_ speaker: Int) -> Stream {
-        if let existing = lanes[speaker] { return existing }
-        let created = Stream()
-        created.track = speaker
-        lanes[speaker] = created
-        return created
+    private func addSpan(_ segment: DiarizerSegment, tentative: Bool) {
+        let start = Int((segment.startTime * 16_000).rounded(.down))
+        let end = Int((segment.endTime * 16_000).rounded(.up))
+        guard end > start else { return }
+        if !tentative,
+           let index = spans.lastIndex(where: {
+               !$0.tentative && $0.speaker == segment.speakerIndex && start <= $0.end + 1_600
+           }) {
+            spans[index].start = min(spans[index].start, start)
+            spans[index].end = max(spans[index].end, end)
+            return
+        }
+        spans.append(SpeechSpan(speaker: segment.speakerIndex, start: start, end: end, tentative: tentative))
     }
 
     private func feed(_ stream: Stream, samples: [Float]) async {
         guard let vad else { return }
+        let start = nextSample
+        nextSample += samples.count
         stream.pending.append(contentsOf: samples)
+        var cursor = start - (stream.pending.count - samples.count)
         if stream.state == nil {
             stream.state = await vad.makeStreamState()
         }
         while stream.pending.count >= VadManager.chunkSize {
             let chunk = Array(stream.pending.prefix(VadManager.chunkSize))
             stream.pending.removeFirst(VadManager.chunkSize)
+            let chunkStart = cursor
+            cursor += chunk.count
             guard let state = stream.state else { return }
             let result: VadStreamResult
             do {
@@ -352,6 +324,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             stream.state = result.state
             if result.event?.kind == .speechStart, !stream.speaking {
                 openTurn(stream)
+                stream.sampleOrigin = chunkStart
             }
             if stream.speaking {
                 stream.utterance.append(contentsOf: chunk)
@@ -362,6 +335,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             } else if stream.utterance.count >= maxUtteranceSamples {
                 await closeTurn(stream)
                 openTurn(stream)
+                stream.sampleOrigin = cursor
             } else if stream.speaking, stream.sincePreview >= previewStride {
                 await preview(stream)
             }
@@ -391,52 +365,129 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         do {
             hypothesis = try await paraformer.transcribe(audio: audio)
         } catch {
-            fail("流式识别已停止。")
             return
         }
         let trimmed = hypothesis.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let update = stream.stabilizer.ingest(hypothesis: trimmed)
         let dotted = update.committed + update.tentative
-        guard Self.readablePreview(dotted) else { return }
-        emit(stream: stream, committed: "", tentative: dotted, isFinal: false, started: started)
+        let shown: String
+        if Self.readablePreview(dotted) {
+            shown = dotted
+        } else if Self.readablePreview(update.committed) {
+            shown = update.committed
+        } else {
+            return
+        }
+        label(stream)
+        emit(stream: stream, committed: "", tentative: shown, isFinal: false, started: started)
     }
 
-    /// Early Paraformer guesses on a short chunk are often symbols. Keep those off the screen.
+    /// Hide symbol noise. A normal Chinese fragment is shown, including punctuation.
     static func readablePreview(_ text: String) -> Bool {
         let chars = Array(text.filter { !$0.isWhitespace })
         guard chars.count >= 2 else { return false }
+        if chars.contains(where: { $0 == "@" || $0 == "#" || $0 == "�" }) { return false }
         var han = 0
         for char in chars {
             let value = char.unicodeScalars.first?.value ?? 0
-            let isHan = (0x4E00...0x9FFF).contains(value)
-            if isHan {
-                han += 1
-                continue
-            }
-            if char.isPunctuation { continue }
-            return false
+            if (0x4E00...0x9FFF).contains(value) { han += 1 }
         }
-        guard han >= 2 else { return false }
-        if let first = chars.first, chars.filter({ $0 == first }).count * 2 > chars.count, chars.count < 6 {
-            return false
-        }
+        guard han >= 2, han * 2 >= chars.count else { return false }
+        if let first = chars.first, chars.allSatisfy({ $0 == first }) { return false }
         return true
     }
 
     private func closeTurn(_ stream: Stream) async {
         let audio = stream.utterance
+        let origin = stream.sampleOrigin
         let started = ContinuousClock.now
         stream.speaking = false
         stream.utterance.removeAll(keepingCapacity: true)
         stream.sincePreview = 0
         stream.stabilizer.reset()
         guard audio.count > 1_600 else { return }
-        remember(stream.turnId, audio)
-        let speakerId = stream.overlap ? nil : binder.speakerId(for: stream.track)
-        let text = lockText(audio, speakerId: speakerId)
-        guard !text.isEmpty else { return }
-        emit(stream: stream, committed: text, tentative: "", isFinal: true, started: started)
+        let pieces = pieces(of: audio, origin: origin)
+        for (index, piece) in pieces.enumerated() {
+            guard piece.audio.count > 1_600 else { continue }
+            if index > 0 { turnSerial += 1 }
+            stream.track = piece.speaker
+            stream.overlap = piece.overlap
+            stream.overlapNames = piece.names
+            stream.turnId = index == 0 ? stream.turnId : "t-\(turnSerial)-\(piece.speaker)"
+            lock.lock()
+            turnTracks[stream.turnId] = piece.speaker
+            lock.unlock()
+            remember(stream.turnId, piece.audio)
+            let speakerId = piece.overlap ? nil : binder.speakerId(for: piece.speaker)
+            let text = lockText(piece.audio, speakerId: speakerId)
+            guard !text.isEmpty else { continue }
+            emit(stream: stream, committed: text, tentative: "", isFinal: true, started: started)
+        }
+    }
+
+    private func label(_ stream: Stream) {
+        let origin = stream.sampleOrigin
+        let end = origin + max(stream.utterance.count, 1)
+        let hit = spans.filter { $0.end > origin && $0.start < end }
+        guard let top = hit.max(by: { $0.end < $1.end }) else { return }
+        stream.track = top.speaker
+        let others = Set(hit.map(\.speaker)).subtracting([top.speaker])
+        stream.overlap = !others.isEmpty
+        stream.overlapNames = others.sorted().map { name(for: $0) }
+    }
+
+    private struct Piece {
+        var speaker: Int
+        var audio: [Float]
+        var overlap: Bool
+        var names: [String]
+    }
+
+    private func pieces(of audio: [Float], origin: Int) -> [Piece] {
+        let end = origin + audio.count
+        let hit = spans.filter { $0.end > origin && $0.start < end }
+        guard !hit.isEmpty else {
+            return [Piece(speaker: mix.track, audio: audio, overlap: false, names: [])]
+        }
+        var coverage: [Int: Int] = [:]
+        for span in hit {
+            let lower = max(span.start, origin)
+            let upper = min(span.end, end)
+            guard upper > lower else { continue }
+            coverage[span.speaker, default: 0] += upper - lower
+        }
+        let speakers = coverage.filter { $0.value >= 1_600 }.map(\.key).sorted()
+        if speakers.count <= 1 {
+            let speaker = speakers.first ?? coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
+            let names = Set(hit.map(\.speaker)).subtracting([speaker]).sorted().map { name(for: $0) }
+            return [Piece(speaker: speaker, audio: audio, overlap: !names.isEmpty, names: names)]
+        }
+        var result: [Piece] = []
+        for speaker in speakers {
+            var piece: [Float] = []
+            let mine = hit.filter { $0.speaker == speaker }.sorted { $0.start < $1.start }
+            var cursor = origin
+            for span in mine {
+                let lower = max(span.start, cursor)
+                let upper = min(span.end, end)
+                guard upper > lower else { continue }
+                piece.append(contentsOf: audio[(lower - origin)..<(upper - origin)])
+                cursor = upper
+            }
+            guard piece.count > 1_600 else { continue }
+            let names = speakers.filter { $0 != speaker }.map { name(for: $0) }
+            let overlap = hit.contains { other in
+                other.speaker != speaker && other.end > origin && other.start < end
+                    && mine.contains { $0.end > other.start && other.end > $0.start }
+            }
+            result.append(Piece(speaker: speaker, audio: piece, overlap: overlap, names: overlap ? names : []))
+        }
+        if result.isEmpty {
+            let speaker = coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
+            return [Piece(speaker: speaker, audio: audio, overlap: false, names: [])]
+        }
+        return result
     }
 
     private func lockText(_ audio: [Float], speakerId: String?) -> String {
@@ -534,6 +585,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     }
 }
 
+private struct SpeechSpan {
+    var speaker: Int
+    var start: Int
+    var end: Int
+    var tentative: Bool
+}
+
 private final class Stream {
     var pending: [Float] = []
     var state: VadStreamState?
@@ -543,6 +601,7 @@ private final class Stream {
     var track = 0
     var overlap = false
     var overlapNames: [String] = []
+    var sampleOrigin = 0
     var started = ContinuousClock.now
     var turnId = ""
     var stabilizer = LocalAgreementStabilizer(agreementWindow: 2)

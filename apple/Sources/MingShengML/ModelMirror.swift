@@ -82,7 +82,7 @@ public enum ModelMirror {
         ]
         let fluid = fluidRoot()
         for item in fluidFolders {
-            let dir = fluid.appendingPathComponent(item.folder, isDirectory: true)
+            let dir = modelDirectory(folder: item.folder, hint: item.hint, under: fluid)
             let ready = containsModel(dir)
             rows.append(StoredModel(
                 id: item.id,
@@ -103,7 +103,8 @@ public enum ModelMirror {
             return
         }
         guard let item = fluidFolders.first(where: { $0.id == id }) else { return }
-        try? FileManager.default.removeItem(at: fluidRoot().appendingPathComponent(item.folder, isDirectory: true))
+        let dir = modelDirectory(folder: item.folder, hint: item.hint, under: fluidRoot())
+        try? FileManager.default.removeItem(at: dir)
     }
 
     /// A complete local copy of the MLX repo. Official host first, mirror if that fails.
@@ -278,13 +279,28 @@ public enum ModelMirror {
         let title: String
         let detail: String
         let folder: String
+        let hint: String
     }
 
     private static let fluidFolders = [
-        FluidFolder(id: "paraformer", title: "Paraformer", detail: "流式识别", folder: "paraformer-large-zh-coreml"),
-        FluidFolder(id: "vad", title: "Silero", detail: "语音活动检测", folder: "silero-vad-coreml"),
-        FluidFolder(id: "sortformer", title: "Sortformer", detail: "说话人分离", folder: "sortformer"),
+        FluidFolder(id: "paraformer", title: "Paraformer", detail: "流式识别", folder: "paraformer-large-zh-coreml", hint: "paraformer"),
+        FluidFolder(id: "vad", title: "Silero", detail: "语音活动检测", folder: "silero-vad-coreml", hint: "vad"),
+        FluidFolder(id: "sortformer", title: "Sortformer", detail: "说话人分离", folder: "sortformer", hint: "sortformer"),
     ]
+
+    private static func modelDirectory(folder: String, hint: String, under root: URL) -> URL {
+        let direct = root.appendingPathComponent(folder, isDirectory: true)
+        if containsModel(direct) { return direct }
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else { return direct }
+        let needle = hint.lowercased()
+        return children.first {
+            $0.lastPathComponent.lowercased().contains(needle) && containsModel($0)
+        } ?? direct
+    }
 
     private static func qwenRepo(for tier: HardwareTier) -> String {
         switch tier {
@@ -310,7 +326,12 @@ public enum ModelMirror {
 
     private static func containsModel(_ dir: URL) -> Bool {
         guard let files = try? FileManager.default.subpathsOfDirectory(atPath: dir.path) else { return false }
-        return files.contains { $0.hasSuffix(".mlmodelc") || $0.contains(".mlmodelc/") }
+        return files.contains {
+            $0.hasSuffix(".mlmodelc")
+                || $0.contains(".mlmodelc/")
+                || $0.hasSuffix("coremldata.bin")
+                || $0.hasSuffix(".mlpackage")
+        }
     }
 
     private static func byteSize(of url: URL) -> Int64 {

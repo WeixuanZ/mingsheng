@@ -25,7 +25,7 @@ Open 明声, allow the microphone, and speak Chinese. The first launch downloads
 
 The moving tail is **Paraformer**, rerun on the words so far. It is the batch model in FluidAudio, not a streaming model, so that tail is not a guaranteed 600 ms. When the voice stops, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
 
-**Sortformer** hears up to four voices. Each voice is its own line, not one mixed caption with a single name. A line is labeled 说话人 until you tap a name. The names are not a fixed family: the list starts with a few people, and you can add or remove names on that sheet. The tap sticks to that voice, including the next line from the same slot. The name does not change in the middle of a line.
+A line appears while someone is speaking and locks when they pause. Sortformer still gives each voice its own line. If two people talk over each other, both lines are marked 同时说话. Paraformer draws the live line. Qwen3-ASR writes the locked line. The model screen lists every file and can download the ones that are missing.
 
 Pausing holds the phone screen so you can read. Listening continues, and a browser or SharePlay screen keeps updating. Continue shows the lines that arrived while the screen was held.
 
