@@ -210,8 +210,11 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     private func loadFluidModels() async throws {
         paraformer = try await ParaformerManager.load(precision: .fp16, progressHandler: fluidProgress("Paraformer"))
-        vad = try await VadManager(progressHandler: fluidProgress("Silero"))
-        let diarizer = SortformerDiarizer()
+        vad = try await VadManager(
+            config: VadConfig(defaultThreshold: 0.55),
+            progressHandler: fluidProgress("Silero")
+        )
+        let diarizer = SortformerDiarizer(config: .balancedV2_1)
         let models = try await SortformerModels.loadFromHuggingFace(
             config: diarizer.config,
             progressHandler: fluidProgress("Sortformer")
@@ -222,7 +225,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             embedder = try? await CampPlusEmbedder.load(progressHandler: fluidProgress("CAM++"))
         }
         if cleaner == nil {
-            let config = LocalVqeConfig(variant: .v12, chunk: .batch256ms, computeUnits: .cpuAndGPU)
+            let config = LocalVqeConfig(variant: .v12, chunk: .batch256ms, computeUnits: .cpuOnly)
             if let manager = try? await LocalVqeManager(config: config, progressHandler: fluidProgress("LocalVQE")) {
                 cleaner = try? await manager.makeStream()
             }
@@ -322,6 +325,10 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     private func cleaned(_ samples: [Float]) async -> [Float] {
         guard let cleaner else { return samples }
+        lock.lock()
+        let behind = lockingSeconds + Double(pendingIn.count) / 16_000
+        lock.unlock()
+        guard behind < 1.5 else { return samples }
         let silence = [Float](repeating: 0, count: samples.count)
         return (try? await cleaner.enhance(mic: samples, reference: silence)) ?? samples
     }
@@ -410,7 +417,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                 scheduleClose(stream)
                 openTurn(stream)
                 stream.sampleOrigin = cursor
-            } else if stream.speaking, !previewBusy, stream.sincePreview >= previewStride {
+            } else if stream.speaking, !previewBusy, stream.sincePreview >= previewStride(stream) {
                 previewBusy = true
                 stream.sincePreview = 0
                 let audio = stream.utterance
@@ -469,7 +476,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let started = ContinuousClock.now
         let hypothesis: String
         do {
-            hypothesis = try await paraformer.transcribe(audio: audio)
+            hypothesis = try await paraformer.transcribe(audio: Self.forRecognition(audio))
         } catch {
             return
         }
@@ -505,6 +512,73 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         return true
     }
 
+    /// The first four seconds update often. A long sentence is recognized less often, so the lock can keep the GPU.
+    private func previewStride(_ stream: Stream) -> Int {
+        stream.utterance.count > 16_000 * 4 ? 16_000 : previewStride
+    }
+
+    /// Quiet edges make the recognizer invent words. A quiet voice is raised, a loud one is left alone.
+    static func forRecognition(_ audio: [Float]) -> [Float] {
+        guard audio.count > 1_600 else { return audio }
+        let trimmed = trimQuietEdges(audio)
+        let speech = trimmed.count >= 3_200 ? trimmed : audio
+        return leveled(speech)
+    }
+
+    private static func trimQuietEdges(_ audio: [Float]) -> [Float] {
+        let frame = 320
+        func loud(_ start: Int) -> Bool {
+            let end = min(audio.count, start + frame)
+            guard end > start else { return false }
+            var energy: Float = 0
+            for index in start..<end { energy += audio[index] * audio[index] }
+            return sqrt(energy / Float(end - start)) > 0.008
+        }
+        var first = 0
+        while first + frame < audio.count, !loud(first) { first += frame }
+        var last = audio.count
+        while last - frame > first, !loud(last - frame) { last -= frame }
+        let start = max(0, first - 480)
+        let end = min(audio.count, last + 480)
+        guard end - start >= 3_200 else { return audio }
+        return Array(audio[start..<end])
+    }
+
+    private static func leveled(_ audio: [Float]) -> [Float] {
+        var energy: Float = 0
+        for sample in audio { energy += sample * sample }
+        let rms = sqrt(energy / Float(max(audio.count, 1)))
+        guard rms > 0.004, rms < 0.12 else { return audio }
+        let gain = min(3, 0.06 / rms)
+        guard gain > 1.05 else { return audio }
+        return audio.map { max(-1, min(1, $0 * gain)) }
+    }
+
+    /// Overlap stays on Qwen. A known personal model waits its turn. Everyone else is recognized while the voice is matched.
+    private func transcribe(_ piece: Piece) async -> (speaker: Int, text: String, decoder: String) {
+        let speech = Self.forRecognition(piece.audio)
+        if piece.overlap {
+            let decoded = await lockText(speech, speakerId: nil)
+            return (canonical(piece.speaker), decoded.text, decoded.decoder)
+        }
+        let track = canonical(piece.speaker)
+        if let known = binder.speakerId(for: track), binder.profile(for: known)?.loraFolder != nil {
+            let speaker = await stableTrack(track, audio: piece.audio)
+            let decoded = await lockText(speech, speakerId: binder.speakerId(for: speaker))
+            return (speaker, decoded.text, decoded.decoder)
+        }
+        async let speakerTask = stableTrack(track, audio: piece.audio)
+        async let earlyTask = lockText(speech, speakerId: nil)
+        let speaker = await speakerTask
+        if let matched = binder.speakerId(for: speaker), binder.profile(for: matched)?.loraFolder != nil {
+            _ = await earlyTask
+            let decoded = await lockText(speech, speakerId: matched)
+            return (speaker, decoded.text, decoded.decoder)
+        }
+        let decoded = await earlyTask
+        return (speaker, decoded.text, decoded.decoder)
+    }
+
     private func closeTurn(_ job: PendingTurn) async {
         let audio = job.audio
         let origin = job.origin
@@ -514,23 +588,17 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         for (index, piece) in pieces.enumerated() {
             guard piece.audio.count >= 6_400 else { continue }
             if index > 0 { turnSerial += 1 }
-            let speaker = piece.overlap
-                ? canonical(piece.speaker)
-                : await stableTrack(canonical(piece.speaker), audio: piece.audio)
-            let turnId = index == 0 ? job.turnId : "t-\(turnSerial)-\(speaker)"
-            lock.lock()
-            turnTracks[turnId] = speaker
-            lock.unlock()
-            remember(turnId, piece.audio)
-            let speakerId = piece.overlap ? nil : binder.speakerId(for: speaker)
-            let decoded = await lockText(piece.audio, speakerId: speakerId)
+            let decoded = await transcribe(piece)
             guard Self.readablePreview(decoded.text) else { continue }
+            let turnId = index == 0 ? job.turnId : "t-\(turnSerial)-\(decoded.speaker)"
             lock.lock()
+            turnTracks[turnId] = decoded.speaker
             turnDecoder[turnId] = decoded.decoder
             lock.unlock()
+            remember(turnId, piece.audio)
             emitLine(
                 turnId: turnId,
-                track: speaker,
+                track: decoded.speaker,
                 overlap: piece.overlap,
                 names: piece.names,
                 committed: decoded.text,
