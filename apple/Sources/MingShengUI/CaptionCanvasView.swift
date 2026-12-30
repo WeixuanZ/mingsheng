@@ -46,6 +46,7 @@ public final class CaptionViewModel: ObservableObject {
 
     private var engine: SpeechEngine
     private var heldTurns: [CaptionTurn] = []
+    private var retiredTurns: [String] = []
     private let companionServer = CompanionServer()
     private let browserDisplay = BrowserDisplayServer()
     private let share = SharePlayCoordinator.shared
@@ -366,13 +367,25 @@ public final class CaptionViewModel: ObservableObject {
     private func upsert(_ turn: CaptionTurn) {
         if turn.isFinal, turn.committedText.isEmpty, turn.tentativeText.isEmpty {
             turns.removeAll { $0.turnId == turn.turnId }
+            retire(turn.turnId)
             return
         }
         if let idx = turns.firstIndex(where: { $0.turnId == turn.turnId }) {
+            if turns[idx].isFinal, !turn.isFinal { return }
             turns[idx] = turn
+            if turn.isFinal { retire(turn.turnId) }
+        } else if retiredTurns.contains(turn.turnId), !turn.isFinal {
+            return
         } else {
             turns.append(turn)
+            if turn.isFinal { retire(turn.turnId) }
         }
+    }
+
+    private func retire(_ turnId: String) {
+        retiredTurns.removeAll { $0 == turnId }
+        retiredTurns.append(turnId)
+        if retiredTurns.count > 32 { retiredTurns.removeFirst() }
     }
 
     private func hold(_ turn: CaptionTurn) {
@@ -939,6 +952,7 @@ public struct TurnRowView: View {
                     +
                     Text(turn.tentativeText)
                         .foregroundStyle(tentativeColor)
+                        .underline(true, pattern: .dot, color: tentativeColor)
                 )
                 .font(.system(size: fontSize))
                 .lineSpacing(8)

@@ -25,7 +25,7 @@ Open 明声, allow the microphone, and speak Chinese. The first launch downloads
 
 The moving tail is **Paraformer**, rerun on the words so far. It is the batch model in FluidAudio, not a streaming model, so that tail is not a guaranteed 600 ms. When the voice stops, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
 
-A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills in the tail while they are still talking. Qwen3-ASR replaces it when they pause. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
+A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills that line in gray with a dotted underline, including after the person pauses. Qwen3-ASR replaces it when the solid line is ready. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
 
 The phone learns how loud the room is while nobody close is speaking. Steady noise and a distant voice do not open a line. A voice at the table does, including a quiet one, because it sits above the room. The microphone is left raw, and the built-in mic is set to hear every direction so the person opposite is not dropped. Rumble under 80 Hz is removed. That is table noise, not a voice. There is no separate denoiser. The one in this stack needs a loudspeaker reference, and feeding it silence made speech worse and slower. MossFormer2 is the separation model, and it runs only when two voices overlap for about a second. Sortformer uses its balanced setting. A locked line waits a moment only when that voice has not been labeled yet. The voice print is the loudest two seconds of the sentence, so a pause does not change who it is. The live preview steps aside while the locked line is being written. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. Three or more voices at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
 
@@ -204,8 +204,8 @@ To publish:
 
 ```bash
 # set MARKETING_VERSION in apple/project.yml to the same number, commit, then
-git tag v1.2.2
-git push origin v1.2.2
+git tag v1.2.3
+git push origin v1.2.3
 ```
 
 The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.

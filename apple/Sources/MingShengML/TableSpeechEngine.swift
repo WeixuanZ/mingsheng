@@ -89,6 +89,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var lockChain: Task<Void, Never>?
     private var lockingSeconds: Double = 0
     private var previewBusy = false
+    private var closedTurns: [String] = []
     private var lastReportedLag = -1.0
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
@@ -483,8 +484,17 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                     stream.sincePreview = 0
                     let audio = stream.utterance
                     let turnId = stream.turnId
+                    let track = stream.track
+                    let overlap = stream.overlap
+                    let names = stream.overlapNames
                     Task { [weak self] in
-                        await self?.preview(stream, audio: audio, turnId: turnId)
+                        await self?.preview(
+                            audio: audio,
+                            turnId: turnId,
+                            track: track,
+                            overlap: overlap,
+                            names: names
+                        )
                         self?.previewBusy = false
                     }
                 }
@@ -533,8 +543,15 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         }
     }
 
-    private func preview(_ stream: Stream, audio: [Float], turnId: String) async {
-        guard stream.speaking, stream.turnId == turnId, let paraformer else { return }
+    /// The batch preview is slower than a pause. Show it unless the solid line already replaced this turn.
+    private func preview(
+        audio: [Float],
+        turnId: String,
+        track: Int,
+        overlap: Bool,
+        names: [String]
+    ) async {
+        guard !isClosed(turnId), let paraformer else { return }
         let started = ContinuousClock.now
         let hypothesis: String
         do {
@@ -542,21 +559,43 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         } catch {
             return
         }
-        guard stream.speaking, stream.turnId == turnId else { return }
+        guard !isClosed(turnId) else { return }
         let trimmed = hypothesis.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let update = stream.stabilizer.ingest(hypothesis: trimmed)
-        let dotted = update.committed + update.tentative
+        let stillThisTurn = mix.turnId == turnId
         let shown: String
-        if Self.readablePreview(dotted) {
-            shown = dotted
-        } else if Self.readablePreview(update.committed) {
-            shown = update.committed
+        if stillThisTurn {
+            let update = mix.stabilizer.ingest(hypothesis: trimmed)
+            let dotted = update.committed + update.tentative
+            if Self.readablePreview(dotted) {
+                shown = dotted
+            } else if Self.readablePreview(update.committed) {
+                shown = update.committed
+            } else {
+                return
+            }
+            label(mix)
+        } else if Self.readablePreview(trimmed) {
+            shown = trimmed
         } else {
             return
         }
-        label(stream)
-        emit(stream: stream, committed: "", tentative: shown, isFinal: false, started: started)
+        emitLine(
+            turnId: turnId,
+            track: stillThisTurn ? mix.track : track,
+            overlap: stillThisTurn ? mix.overlap : overlap,
+            names: stillThisTurn && mix.overlap ? mix.overlapNames : names,
+            committed: "",
+            tentative: shown,
+            isFinal: false,
+            started: started
+        )
+    }
+
+    private func isClosed(_ turnId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closedTurns.contains(turnId)
     }
 
     /// Hide symbol noise. A normal Chinese fragment is shown, including punctuation.
@@ -1108,8 +1147,15 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             latencyMs: elapsed
         )
         onEvent?(.captionUpsert(turn))
-        if isFinal, committed.count >= 2 {
-            recentContext = String(committed.suffix(24))
+        if isFinal {
+            lock.lock()
+            closedTurns.removeAll { $0 == turnId }
+            closedTurns.append(turnId)
+            if closedTurns.count > 32 { closedTurns.removeFirst() }
+            lock.unlock()
+            if committed.count >= 2 {
+                recentContext = String(committed.suffix(24))
+            }
         }
     }
 
