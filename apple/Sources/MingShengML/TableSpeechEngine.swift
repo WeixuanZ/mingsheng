@@ -63,6 +63,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private let separator = OverlapSeparator()
     private var cleaner: LocalVqeStream?
     private var trackVoice: [Int: [Float]] = [:]
+    private var trackAlias: [Int: Int] = [:]
     private var lockChain: Task<Void, Never>?
     private var lockingSeconds: Double = 0
     private var previewBusy = false
@@ -480,21 +481,20 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let origin = job.origin
         let started = ContinuousClock.now
         let pieces = await pieces(of: audio, origin: origin, spans: job.spans)
+        var emitted = false
         for (index, piece) in pieces.enumerated() {
-            guard piece.audio.count > 1_600 else { continue }
+            guard piece.audio.count >= 6_400 else { continue }
             if index > 0 { turnSerial += 1 }
-            var speaker = piece.speaker
-            if !piece.overlap {
-                speaker = await stableTrack(speaker, audio: piece.audio)
-            }
+            let speaker = piece.overlap
+                ? canonical(piece.speaker)
+                : await stableTrack(canonical(piece.speaker), audio: piece.audio)
             let turnId = index == 0 ? job.turnId : "t-\(turnSerial)-\(speaker)"
             lock.lock()
             turnTracks[turnId] = speaker
             lock.unlock()
             remember(turnId, piece.audio)
-            let speakerId = piece.overlap ? nil : binder.speakerId(for: speaker)
-            let text = lockText(piece.audio, speakerId: speakerId)
-            guard !text.isEmpty else { continue }
+            let text = lockText(piece.audio, speakerId: piece.overlap ? nil : binder.speakerId(for: speaker))
+            guard Self.readablePreview(text) else { continue }
             emitLine(
                 turnId: turnId,
                 track: speaker,
@@ -505,16 +505,35 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                 isFinal: true,
                 started: started
             )
+            emitted = true
+        }
+        if !emitted {
+            emitLine(
+                turnId: job.turnId,
+                track: canonical(mix.track),
+                overlap: false,
+                names: [],
+                committed: "",
+                tentative: "",
+                isFinal: true,
+                started: started
+            )
         }
     }
 
     private func label(_ stream: Stream) {
         let origin = stream.sampleOrigin
         let end = origin + max(stream.utterance.count, 1)
-        let hit = spans.filter { $0.end > origin && $0.start < end }
-        guard let top = hit.max(by: { $0.end < $1.end }) else { return }
-        stream.track = top.speaker
-        let others = Set(hit.map(\.speaker)).subtracting([top.speaker])
+        var coverage: [Int: Int] = [:]
+        for span in spans where span.end > origin && span.start < end {
+            let count = min(span.end, end) - max(span.start, origin)
+            guard count > 0 else { continue }
+            coverage[canonical(span.speaker), default: 0] += count
+        }
+        let real = coverage.filter { $0.value >= 4_800 }
+        guard let top = real.max(by: { $0.value < $1.value })?.key else { return }
+        stream.track = top
+        let others = real.keys.filter { $0 != top }
         stream.overlap = !others.isEmpty
         stream.overlapNames = others.sorted().map { name(for: $0) }
     }
@@ -537,9 +556,10 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             let lower = max(span.start, origin)
             let upper = min(span.end, end)
             guard upper > lower else { continue }
-            coverage[span.speaker, default: 0] += upper - lower
+            coverage[canonical(span.speaker), default: 0] += upper - lower
         }
-        let speakers = coverage.filter { $0.value >= 1_600 }.map(\.key).sorted()
+        let primary = coverage.max(by: { $0.value < $1.value })?.value ?? 0
+        let speakers = coverage.filter { $0.value >= 9_600 && $0.value * 5 >= primary }.map(\.key).sorted()
         if speakers.count <= 1 {
             let speaker = speakers.first ?? coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
             return [Piece(speaker: speaker, audio: audio, overlap: false, names: [])]
@@ -551,13 +571,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             let lower = points[index]
             let upper = points[index + 1]
             guard upper > lower else { continue }
-            let active = Set(hit.filter { $0.start < upper && $0.end > lower }.map(\.speaker))
+            let active = Set(hit.filter { $0.start < upper && $0.end > lower }.map { canonical($0.speaker) })
             runs.append((lower, upper, active))
         }
 
         var separated: [Int: [Int: [Float]]] = [:]
         var trusted: [Int: Set<Int>] = [:]
-        for (index, run) in runs.enumerated() where run.active.count == 2 && run.upper - run.lower >= 3_200 {
+        for (index, run) in runs.enumerated() where run.active.count == 2 && run.upper - run.lower >= 12_800 {
             let window = separationWindow(audio: audio, origin: origin, lower: run.lower, upper: run.upper)
             guard let tracks = await separator.separate(window.samples) else { continue }
             let cut = tracks.map { Array($0.dropFirst(window.overlapAt).prefix(run.upper - run.lower)) }
@@ -602,19 +622,20 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
         var result: [Piece] = []
         for speaker in built.keys.sorted() {
-            guard let piece = built[speaker], piece.count > 1_600 else { continue }
+            guard let piece = built[speaker], piece.count >= 6_400 else { continue }
             let unsure = guessed.contains(speaker)
             let names = unsure ? speakers.filter { $0 != speaker }.map { name(for: $0) } : []
             result.append(Piece(speaker: speaker, audio: piece, overlap: unsure, names: names))
         }
-        if mixedOverlap.count > 1_600 {
+        if mixedOverlap.count >= 6_400 {
             let names = mixedSpeakers.sorted().map { name(for: $0) }
             let speaker = mixedSpeakers.sorted().first ?? speakers[0]
             result.append(Piece(speaker: speaker, audio: mixedOverlap, overlap: true, names: names))
         }
         if !result.isEmpty { return result }
-        let speaker = coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
-        return [Piece(speaker: speaker, audio: audio, overlap: true, names: speakers.map { name(for: $0) })]
+        let speaker = canonical(coverage.max(by: { $0.value < $1.value })?.key ?? mix.track)
+        let names = speakers.filter { $0 != speaker }.map { name(for: $0) }
+        return [Piece(speaker: speaker, audio: audio, overlap: !names.isEmpty, names: names)]
     }
 
     private func references(
@@ -833,6 +854,9 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             }
         }
         let chosen = (bestTrack != track && bestScore >= 0.62 && bestScore > own + 0.08) ? bestTrack : track
+        if chosen != track {
+            trackAlias[track] = chosen
+        }
         if let old = trackVoice[chosen], old.count == vector.count {
             let mixed = zip(old, vector).map { 0.8 * $0 + 0.2 * $1 }
             trackVoice[chosen] = AnchorSlotBinder.l2Normalize(mixed)
@@ -842,9 +866,18 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         return chosen
     }
 
+    private func canonical(_ track: Int) -> Int {
+        var seen = Set<Int>()
+        var current = track
+        while let next = trackAlias[current], seen.insert(current).inserted {
+            current = next
+        }
+        return current
+    }
+
     private func name(for track: Int) -> String {
         binder.resolveSpeaker(
-            trackId: track,
+            trackId: canonical(track),
             audioChannel: 1,
             durationSeconds: 0,
             isOverlap: true,

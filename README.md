@@ -27,7 +27,29 @@ The moving tail is **Paraformer**, rerun on the words so far. It is the batch mo
 
 A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills in the tail while they are still talking. Qwen3-ASR replaces it when they pause. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
 
-LocalVQE cleans the microphone before recognition: noise and room sound, not a second person's voice. Sortformer decides who owns each stretch, and a voiceprint keeps the same person on the same name when the slot number jumps. When two people talk at the same time, MossFormer2 splits that stretch into two voices and CAM++ matches each voice to the person who was speaking alone. A confident match is what the LoRA hears after you name it Grandpa. If the match is not confident, the line stays marked 同时说话 until you tap the right name. Three or more voices at the same moment are still mixed. The model screen lists every file and can download the ones that are missing.
+LocalVQE cleans the microphone before recognition: noise and room sound, not a second person's voice. A second voice becomes its own line only after it has spoken for about half a second. A shorter sound stays inside the sentence, so one cough does not become another person. Sortformer proposes the slots. CAM++ keeps a voice on the same name when that slot number changes. When two people talk over each other for close to a second, MossFormer2 splits that stretch and CAM++ matches each voice to the person who was speaking alone. A confident match is what the LoRA hears after you name it Grandpa. If the match is not confident, the line stays marked 同时说话 until you tap the right name. Three or more voices at the same moment are still mixed.
+
+```mermaid
+flowchart TD
+  mic[Microphone] --> vqe[LocalVQE]
+  vqe --> vad[Silero VAD]
+  vad --> preview[Paraformer writes the live line]
+  vad --> slots[Sortformer marks who is speaking]
+  slots --> keep{Second voice lasts at least half a second?}
+  keep -->|no| one[Keep the whole sentence]
+  keep -->|yes| over{They overlap for about a second?}
+  over -->|yes| split[MossFormer2 splits the two voices]
+  over -->|no| own[Each voice keeps their own stretch]
+  split --> match[CAM++ matches the voice]
+  own --> match
+  one --> match
+  match --> known{This voice is Grandpa?}
+  known -->|yes| lora[Personal Whisper writes the line]
+  known -->|no| qwen[Qwen3-ASR writes the line]
+  lora --> locked[Locked line]
+  qwen --> locked
+  preview --> live[Live line, still spinning]
+```
 
 Pausing holds the phone screen so you can read. Listening continues, and a browser or SharePlay screen keeps updating. Continue shows the lines that arrived while the screen was held.
 
@@ -46,7 +68,7 @@ A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone liste
 | Apple TV, or a Mac / iPad that joined SharePlay | Display only | No model. |
 | Any browser on the Wi-Fi | Display only | No model. |
 
-Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD. It separates slots. It does not run LS-EEND, and it does not match a CAM++ voiceprint. A name exists only after a tap.
+Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD and LocalVQE. CAM++ compares a stretch with the voices already heard, so a slot number can change without changing the name. A name you tap is remembered for that voice.
 
 The phone mixes every channel of its microphone into one stream. Sortformer separates speakers on that stream. It does not use a second microphone.
 
