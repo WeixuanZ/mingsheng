@@ -92,6 +92,17 @@ public enum ModelMirror {
                 ready: ready
             ))
         }
+        let moss = mossRoot()
+        let mossReady = FileManager.default.fileExists(
+            atPath: moss.appendingPathComponent("model.mlpackage/Data/com.apple.CoreML/weights/weight.bin").path
+        )
+        rows.append(StoredModel(
+            id: "moss",
+            title: "MossFormer2",
+            detail: "重叠",
+            bytes: mossReady ? byteSize(of: moss) : 0,
+            ready: mossReady
+        ))
         return rows
     }
 
@@ -102,9 +113,37 @@ public enum ModelMirror {
             }
             return
         }
+        if id == "moss" {
+            try? FileManager.default.removeItem(at: mossRoot())
+            return
+        }
         guard let item = fluidFolders.first(where: { $0.id == id }) else { return }
         let dir = modelDirectory(folder: item.folder, hint: item.hint, under: fluidRoot())
         try? FileManager.default.removeItem(at: dir)
+    }
+
+    /// Two-speaker separator. Official host first, mirror if that fails.
+    static func ensureMossPackage(progress: @escaping @Sendable (Double?, String) -> Void) async throws -> URL {
+        let package = mossRoot().appendingPathComponent("model.mlpackage", isDirectory: true)
+        let files: [(String, Int)] = [
+            ("Manifest.json", 617),
+            ("Data/com.apple.CoreML/model.mlmodel", 10_820_837),
+            ("Data/com.apple.CoreML/weights/weight.bin", 187_584_512),
+        ]
+        let repo = "kkk4oru/mossformer2-ss-16k-coreml"
+        for (index, file) in files.enumerated() {
+            progress(Double(index) / Double(files.count), "\(index + 1)/\(files.count)")
+            let dest = package.appendingPathComponent(file.0)
+            if alreadyHave(dest, size: file.1) { continue }
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try await download(repo: repo, path: "model.mlpackage/\(file.0)", to: dest, expectedSize: file.1)
+        }
+        progress(1, "已下载")
+        return package
+    }
+
+    private static func mossRoot() -> URL {
+        fluidRoot().appendingPathComponent("mossformer2-ss", isDirectory: true)
     }
 
     /// A complete local copy of the MLX repo. Official host first, mirror if that fails.
@@ -286,6 +325,7 @@ public enum ModelMirror {
         FluidFolder(id: "paraformer", title: "Paraformer", detail: "流式识别", folder: "paraformer-large-zh-coreml", hint: "paraformer"),
         FluidFolder(id: "vad", title: "Silero", detail: "语音活动检测", folder: "silero-vad-coreml", hint: "vad"),
         FluidFolder(id: "sortformer", title: "Sortformer", detail: "说话人分离", folder: "sortformer", hint: "sortformer"),
+        FluidFolder(id: "campplus", title: "CAM++", detail: "声纹", folder: "campplus-coreml", hint: "camp"),
     ]
 
     private static func modelDirectory(folder: String, hint: String, under root: URL) -> URL {

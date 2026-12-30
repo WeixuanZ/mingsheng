@@ -59,6 +59,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var mix = Stream()
     private var nextSample = 0
     private var spans: [SpeechSpan] = []
+    private var embedder: CampPlusEmbedder?
+    private let separator = OverlapSeparator()
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
     private var utteranceAudio: [String: [Float]] = [:]
@@ -199,6 +201,15 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         )
         diarizer.initialize(models: models)
         sortformer = diarizer
+        if embedder == nil {
+            embedder = try? await CampPlusEmbedder.load(progressHandler: fluidProgress("CAM++"))
+        }
+        let separator = self.separator
+        Task { [weak self] in
+            await separator.prepare { fraction, note in
+                self?.emit(ModelFetchUpdate(name: "MossFormer2", fraction: fraction, note: note))
+            }
+        }
     }
 
     private func fluidProgress(_ name: String) -> ProgressHandler {
@@ -407,7 +418,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         stream.sincePreview = 0
         stream.stabilizer.reset()
         guard audio.count > 1_600 else { return }
-        let pieces = pieces(of: audio, origin: origin)
+        let pieces = await pieces(of: audio, origin: origin)
         for (index, piece) in pieces.enumerated() {
             guard piece.audio.count > 1_600 else { continue }
             if index > 0 { turnSerial += 1 }
@@ -444,7 +455,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         var names: [String]
     }
 
-    private func pieces(of audio: [Float], origin: Int) -> [Piece] {
+    private func pieces(of audio: [Float], origin: Int) async -> [Piece] {
         let end = origin + audio.count
         let hit = spans.filter { $0.end > origin && $0.start < end }
         guard !hit.isEmpty else {
@@ -462,50 +473,182 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             let speaker = speakers.first ?? coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
             return [Piece(speaker: speaker, audio: audio, overlap: false, names: [])]
         }
-        var exclusive: [Int: [Float]] = [:]
-        var overlapAudio: [Float] = []
-        var overlapSpeakers = Set<Int>()
-        var gap: [Float] = []
-        var lastSpeaker: Int?
+
         let points = changePoints(hit, origin: origin, end: end)
+        var runs: [(lower: Int, upper: Int, active: Set<Int>)] = []
         for index in 0..<(points.count - 1) {
             let lower = points[index]
             let upper = points[index + 1]
             guard upper > lower else { continue }
-            let slice = Array(audio[(lower - origin)..<(upper - origin)])
             let active = Set(hit.filter { $0.start < upper && $0.end > lower }.map(\.speaker))
-            if active.count == 1, let speaker = active.first {
-                if lastSpeaker == speaker {
-                    exclusive[speaker, default: []].append(contentsOf: gap)
+            runs.append((lower, upper, active))
+        }
+
+        var separated: [Int: [Int: [Float]]] = [:]
+        var trusted: [Int: Set<Int>] = [:]
+        for (index, run) in runs.enumerated() where run.active.count == 2 && run.upper - run.lower >= 3_200 {
+            let window = separationWindow(audio: audio, origin: origin, lower: run.lower, upper: run.upper)
+            guard let tracks = await separator.separate(window.samples) else { continue }
+            let cut = tracks.map { Array($0.dropFirst(window.overlapAt).prefix(run.upper - run.lower)) }
+            guard cut.count == 2, cut.allSatisfy({ $0.count == run.upper - run.lower }) else { continue }
+            let refs = references(in: runs, audio: audio, origin: origin, speakers: run.active)
+            let assigned = await assign(cut, to: run.active, references: refs)
+            separated[index] = assigned.audio
+            trusted[index] = assigned.trusted
+        }
+
+        var built: [Int: [Float]] = [:]
+        var guessed = Set<Int>()
+        var mixedOverlap: [Float] = []
+        var mixedSpeakers = Set<Int>()
+        var lastSolo: Int?
+        var gap: [Float] = []
+        for (index, run) in runs.enumerated() {
+            let slice = Array(audio[(run.lower - origin)..<(run.upper - origin)])
+            if run.active.count == 1, let speaker = run.active.first {
+                if lastSolo == speaker { built[speaker, default: []].append(contentsOf: gap) }
+                gap.removeAll(keepingCapacity: true)
+                built[speaker, default: []].append(contentsOf: slice)
+                lastSolo = speaker
+            } else if run.active.count > 1, let tracks = separated[index] {
+                gap.removeAll(keepingCapacity: true)
+                lastSolo = nil
+                let sure = trusted[index] ?? []
+                for speaker in run.active.sorted() {
+                    guard let track = tracks[speaker] else { continue }
+                    built[speaker, default: []].append(contentsOf: track)
+                    if !sure.contains(speaker) { guessed.insert(speaker) }
                 }
+            } else if run.active.count > 1 {
                 gap.removeAll(keepingCapacity: true)
-                exclusive[speaker, default: []].append(contentsOf: slice)
-                lastSpeaker = speaker
-            } else if active.count > 1 {
-                gap.removeAll(keepingCapacity: true)
-                lastSpeaker = nil
-                overlapAudio.append(contentsOf: slice)
-                overlapSpeakers.formUnion(active)
+                lastSolo = nil
+                mixedOverlap.append(contentsOf: slice)
+                mixedSpeakers.formUnion(run.active)
             } else if gap.count < 6_400 {
                 gap.append(contentsOf: slice)
             }
         }
+
         var result: [Piece] = []
-        for speaker in exclusive.keys.sorted() {
-            guard let piece = exclusive[speaker], piece.count > 1_600 else { continue }
-            result.append(Piece(speaker: speaker, audio: piece, overlap: false, names: []))
+        for speaker in built.keys.sorted() {
+            guard let piece = built[speaker], piece.count > 1_600 else { continue }
+            let unsure = guessed.contains(speaker)
+            let names = unsure ? speakers.filter { $0 != speaker }.map { name(for: $0) } : []
+            result.append(Piece(speaker: speaker, audio: piece, overlap: unsure, names: names))
         }
-        if overlapAudio.count > 1_600 {
-            let names = overlapSpeakers.sorted().map { name(for: $0) }
-            let speaker = overlapSpeakers.sorted().first ?? speakers[0]
-            result.append(Piece(speaker: speaker, audio: overlapAudio, overlap: true, names: names))
+        if mixedOverlap.count > 1_600 {
+            let names = mixedSpeakers.sorted().map { name(for: $0) }
+            let speaker = mixedSpeakers.sorted().first ?? speakers[0]
+            result.append(Piece(speaker: speaker, audio: mixedOverlap, overlap: true, names: names))
         }
-        if result.isEmpty {
-            let speaker = coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
-            let names = speakers.map { name(for: $0) }
-            return [Piece(speaker: speaker, audio: audio, overlap: true, names: names)]
+        if !result.isEmpty { return result }
+        let speaker = coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
+        return [Piece(speaker: speaker, audio: audio, overlap: true, names: speakers.map { name(for: $0) })]
+    }
+
+    private func references(
+        in runs: [(lower: Int, upper: Int, active: Set<Int>)],
+        audio: [Float],
+        origin: Int,
+        speakers: Set<Int>
+    ) -> [Int: [Float]] {
+        var refs: [Int: [Float]] = [:]
+        for run in runs where run.active.count == 1 {
+            guard let speaker = run.active.first, speakers.contains(speaker) else { continue }
+            refs[speaker, default: []].append(contentsOf: audio[(run.lower - origin)..<(run.upper - origin)])
         }
-        return result
+        return refs
+    }
+
+    /// A real window around the overlap, at least 3 seconds and at most 8, so the separator is not fed silence.
+    private func separationWindow(
+        audio: [Float],
+        origin: Int,
+        lower: Int,
+        upper: Int
+    ) -> (samples: [Float], overlapAt: Int) {
+        let localLower = lower - origin
+        let localUpper = upper - origin
+        let span = localUpper - localLower
+        let target = min(8 * 16_000, max(3 * 16_000, span))
+        var extra = target - span
+        var start = localLower
+        var end = localUpper
+        let leftRoom = start
+        let rightRoom = audio.count - end
+        let left = min(leftRoom, extra / 2)
+        let right = min(rightRoom, extra - left)
+        start -= left
+        end += right
+        extra -= left + right
+        if extra > 0, start >= extra {
+            start -= extra
+        } else if extra > 0 {
+            end = min(audio.count, end + extra)
+        }
+        var samples = Array(audio[start..<end])
+        let overlapAt = localLower - start
+        if samples.count < 3 * 16_000 {
+            samples.append(contentsOf: [Float](repeating: 0, count: 3 * 16_000 - samples.count))
+        }
+        if samples.count > 8 * 16_000 {
+            samples = Array(samples.prefix(8 * 16_000))
+        }
+        return (samples, overlapAt)
+    }
+
+    private func assign(
+        _ tracks: [[Float]],
+        to speakers: Set<Int>,
+        references: [Int: [Float]]
+    ) async -> (audio: [Int: [Float]], trusted: Set<Int>) {
+        let people = speakers.sorted()
+        guard tracks.count == 2, people.count >= 2 else { return ([:], []) }
+        let pair = Array(people.prefix(2))
+        guard let embedder else {
+            return ([pair[0]: tracks[0], pair[1]: tracks[1]], [])
+        }
+        var refVectors: [Int: [Float]] = [:]
+        for speaker in pair {
+            guard let sample = references[speaker], sample.count >= 8_000 else { continue }
+            if let vector = try? await embedder.embed(audio: sample) {
+                refVectors[speaker] = vector
+            }
+        }
+        guard !refVectors.isEmpty else {
+            return ([pair[0]: tracks[0], pair[1]: tracks[1]], [])
+        }
+        var trackVectors: [[Float]?] = []
+        for track in tracks {
+            trackVectors.append(try? await embedder.embed(audio: track))
+        }
+        var scores: [(speaker: Int, track: Int, cosine: Float)] = []
+        for speaker in pair {
+            guard let ref = refVectors[speaker] else { continue }
+            for (track, vector) in trackVectors.enumerated() {
+                guard let vector else { continue }
+                scores.append((speaker, track, CampPlusEmbedder.cosine(ref, vector)))
+            }
+        }
+        scores.sort { $0.cosine > $1.cosine }
+        var usedSpeakers = Set<Int>()
+        var usedTracks = Set<Int>()
+        var audio: [Int: [Float]] = [:]
+        var trusted = Set<Int>()
+        for score in scores {
+            guard !usedSpeakers.contains(score.speaker), !usedTracks.contains(score.track) else { continue }
+            audio[score.speaker] = tracks[score.track]
+            usedSpeakers.insert(score.speaker)
+            usedTracks.insert(score.track)
+            if score.cosine >= 0.45 { trusted.insert(score.speaker) }
+        }
+        for speaker in pair where audio[speaker] == nil {
+            if let track = [0, 1].first(where: { !usedTracks.contains($0) }) {
+                audio[speaker] = tracks[track]
+                usedTracks.insert(track)
+            }
+        }
+        return (audio, trusted)
     }
 
     private func changePoints(_ hit: [SpeechSpan], origin: Int, end: Int) -> [Int] {
