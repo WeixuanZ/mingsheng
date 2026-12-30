@@ -73,12 +73,23 @@ Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD. CAM
 
 The phone mixes every channel of its microphone into one stream. Sortformer separates speakers on that stream. It does not use a second microphone.
 
-## Models, in the order a sentence uses them
+## Models
 
-1. **Preview.** `Paraformer-large` (FunASR, batch, Mandarin). The app transcribes the utterance so far and shows the whole result as a dotted line. Finished characters are not taken from Paraformer.
-2. **Solid line.** `Qwen3-ASR` (Apache-2.0), when Silero VAD says the voice stopped, or when the utterance reaches eight seconds. On a Mac this is the 1.7B 8-bit MLX build, about 2.5 GB. It accepts the names you added (`context="家庭成员: …"`). The app does not claim a fixed 1.1 s.
-3. **iPhone 8 GB.** `Qwen3-ASR-0.6B` 4-bit instead of 1.7B. A 12 GB iPhone uses 1.7B 4-bit.
-4. **A person with a model.** A personal LoRA for unclear speech, on `BELLE-2/Belle-whisper-large-v3-turbo-zh`, not on Qwen3-ASR. Qwen3-ASR stays the model for everyone without one. The phone loads a merged MLX Whisper directory, and only when that person speaks. A raw PEFT folder is not loaded. Overlapping speech stays on Qwen3-ASR.
+Only one Qwen3-ASR build is downloaded. An 8 GB iPhone, including the iPhone 15 Pro, gets the 0.6B 4-bit model. A 12 GB iPhone gets 1.7B 4-bit. A Mac gets 1.7B 8-bit. The personal Whisper model is not downloaded. It is loaded only if you attach a folder to a person.
+
+| Model | Weights | Runs on | When | Job |
+| :--- | :--- | :--- | :--- | :--- |
+| Silero VAD | FluidAudio `silero-vad-coreml` | Neural Engine | The whole time the microphone is on | Decide that someone started or stopped |
+| Paraformer-large | FluidAudio `paraformer-large-zh-coreml`, FP16 | Neural Engine | While a line is still open | The dotted live words |
+| Sortformer v2.1 | FluidAudio, balanced setting | Neural Engine | While someone is speaking. Less often when the room is idle | Who is speaking, up to four voices |
+| CAM++ | FluidAudio `campplus-coreml` | Neural Engine | When a line locks | Match the loudest two seconds to a person |
+| MossFormer2 | `kkk4oru/mossformer2-ss-16k-coreml` | Neural Engine | Two voices overlap for about a second. iOS 18 or later | Split those two. Three or more stay mixed |
+| Qwen3-ASR 0.6B | `mlx-community/Qwen3-ASR-0.6B-4bit`, about 708 MB | GPU | 8 GB iPhone, when a line locks | The solid words |
+| Qwen3-ASR 1.7B 4-bit | `mlx-community/Qwen3-ASR-1.7B-4bit`, about 1.6 GB | GPU | 12 GB iPhone, when a line locks | The solid words |
+| Qwen3-ASR 1.7B 8-bit | `mlx-community/Qwen3-ASR-1.7B-8bit`, about 2.5 GB | GPU | Apple Silicon Mac, when a line locks | The solid words |
+| Belle-Whisper large-v3-turbo | `BELLE-2/Belle-whisper-large-v3-turbo-zh`, merged FP16 LoRA in Documents/`loras/<name>` | GPU | That person only, and not when two voices overlap | The solid words for that voice |
+
+A raw PEFT folder is not loaded. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice. There is no denoiser in the list. The echo-cancellation model in FluidAudio needs a loudspeaker recording, and this app does not use it.
 
 Do not ship 4-bit QLoRA for this. At 0.8B–1.7B it raised error rates and did not save meaningful memory versus a plain FP16 adapter of about 63 MB.
 
