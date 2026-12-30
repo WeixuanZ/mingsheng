@@ -1,10 +1,11 @@
-"""Optional lapel LoRA for unclear speech.
+"""Optional personal LoRA for one hard-to-understand voice.
 
 FP16/BF16 plain LoRA (r=16, alpha=32). Not 4-bit QLoRA.
 Targets encoder attention and the feed-forward layers.
 Base is BELLE-2/Belle-whisper-large-v3-turbo-zh.
-Do not train this into Qwen3-ASR. The table stays on Qwen3-ASR.
+Do not train this into Qwen3-ASR. Everyone else stays on Qwen3-ASR.
 After training, merge the adapter and export MLX weights to Documents/grandpa-lora.
+Sortformer separates the voices. Once that track is tapped as Grandpa, his audio goes to this model.
 """
 from __future__ import annotations
 

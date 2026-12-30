@@ -1,7 +1,6 @@
 import Foundation
 
 /// Binds a diarizer track to a person.
-/// Channel 2 is the lapel and is always Grandpa.
 /// A clean, non-overlapping stretch of at least 3 seconds can bind a track when an embedding is present.
 /// A frozen profile is never updated.
 /// A track with no binding stays anonymous until someone taps a name. It is not assigned to a family member by slot number.
@@ -40,7 +39,7 @@ public final class AnchorSlotBinder: @unchecked Sendable {
     /// Resolve a speaker profile for an incoming audio segment.
     /// - Parameters:
     ///   - trackId: Anonymous diarizer slot index.
-    ///   - audioChannel: Hardware audio channel (2 = Grandpa's dedicated lapel mic).
+    ///   - audioChannel: Unused. The microphone is one mixed stream.
     ///   - durationSeconds: Segment length; embeddings are ignored if < `minAnchorSeconds`.
     ///   - isOverlap: True if >= 2 diarizer channels exceed activity threshold simultaneously.
     ///   - embedding: Optional voiceprint. The live app does not compute one; a missing embedding stays unnamed until a tap.
@@ -51,11 +50,7 @@ public final class AnchorSlotBinder: @unchecked Sendable {
         isOverlap: Bool,
         embedding: [Float]?
     ) -> SpeakerProfile {
-        // Hardware Channel 2 bypass: Grandpa's dedicated wireless lapel mic.
-        if audioChannel == 2, let grandpa = profiles["grandpa"] {
-            return grandpa
-        }
-
+        _ = audioChannel
         // Only update track-to-profile binding on clean, non-overlapping >= 3.0 s anchors.
         if !isOverlap, durationSeconds >= minAnchorSeconds, let rawVec = embedding {
             let normVec = Self.l2Normalize(rawVec)
@@ -80,6 +75,10 @@ public final class AnchorSlotBinder: @unchecked Sendable {
             name: "说话人\(trackId + 1)",
             colorKey: keys[abs(trackId) % keys.count]
         )
+    }
+
+    public func speakerId(for trackId: Int) -> String? {
+        trackBindings[trackId]
     }
 
     /// Manual 1-tap caregiver reassignment binds this diarizer track immediately.

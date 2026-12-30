@@ -83,9 +83,5 @@ def make_hello_event(
         "protocol_version": 1,
         "device_name": device_name,
         "engine": engine,
-        "audio_channels": {
-            "ch1": "Jabra Speak2 75 (360° Omni)",
-            "ch2": "Grandpa Wireless Lapel (Frozen Profile)",
-        },
         "speakers": [s.to_wire_dict() for s in speakers],
     }

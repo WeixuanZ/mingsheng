@@ -7,7 +7,6 @@ from .protocol import SpeakerProfile, default_family_profiles
 class AnchorSlotBinder:
     """Maps a diarizer track to a person.
 
-    Channel 2 is the lapel and is always Grandpa.
     A clean, non-overlapping stretch of at least 3 seconds can bind a track when an embedding is present.
     A frozen profile is never updated.
     A track with no binding stays anonymous until someone assigns it.
@@ -47,9 +46,6 @@ class AnchorSlotBinder:
         is_overlap: bool,
         embedding: list[float] | None,
     ) -> SpeakerProfile:
-        if audio_channel == 2 and "grandpa" in self._profiles:
-            return self._profiles["grandpa"]
-
         if not is_overlap and duration_seconds >= self.min_anchor_seconds and embedding is not None:
             norm_vec = self.l2_normalize(embedding)
             best_id = self._best_match(norm_vec)

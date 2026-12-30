@@ -31,7 +31,7 @@ Pausing holds the phone screen so you can read. Listening continues, and a brows
 
 This is not Apple's speech recognizer.
 
-A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone listens on one mixed microphone. The lapel switch is inside **模型**, and it stays off. It is only for a second microphone clipped to one person. The phone's own microphone is a single mix, so turning the switch on does nothing. When a real second channel is present, that channel is 爷爷 and uses the merged Whisper folder in Documents/`grandpa-lora`. If the folder is absent, that channel still uses Qwen3-ASR and is still labeled 爷爷.
+A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone listens on one microphone. Sortformer separates the voices into tracks. A track stays unnamed until you tap a name. Once that track is Grandpa, his utterances are transcribed by the merged Whisper folder in Documents/`grandpa-lora`, if it is there. Everyone else stays on Qwen3-ASR. If the folder is absent, Grandpa stays on Qwen3-ASR too. There is no second-microphone switch.
 
 ## What runs where
 
@@ -40,26 +40,26 @@ A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone liste
 | iPhone with 8 GB | Listen at the table | `Qwen3-ASR-0.6B` 4-bit, Paraformer preview, Sortformer. |
 | iPhone with 12 GB | Listen at the table | `Qwen3-ASR-1.7B` 4-bit, Paraformer preview, Sortformer. |
 | Apple Silicon Mac, 16 GB+ | Listen and show captions | `Qwen3-ASR-1.7B` 8-bit, Paraformer preview, Sortformer. |
-| Lapel, only after you turn **领夹** on and the device has a second channel | The hard-to-understand voice | Merged FP16 LoRA on Belle-Whisper, if that MLX folder is present. Otherwise Qwen3-ASR, labeled 爷爷. |
+| The track you tap as Grandpa | The hard-to-understand voice | Merged FP16 LoRA on Belle-Whisper, if Documents/`grandpa-lora` is present. Otherwise Qwen3-ASR. |
 | Apple TV, or a Mac / iPad that joined SharePlay | Display only | No model. |
 | Any browser on the Wi-Fi | Display only | No model. |
 
 Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD. It separates slots. It does not run LS-EEND, and it does not match a CAM++ voiceprint. A name exists only after a tap.
 
-The phone mixes every channel of its microphone into one table. Channel 2 is Grandpa's lapel only while **领夹** is on.
+The phone mixes every channel of its microphone into one stream. Sortformer separates speakers on that stream. It does not use a second microphone.
 
 ## Models, in the order a sentence uses them
 
 1. **Preview.** `Paraformer-large` (FunASR, batch, Mandarin). The app transcribes the utterance so far and shows the whole result as a dotted line. Finished characters are not taken from Paraformer.
 2. **Solid line.** `Qwen3-ASR` (Apache-2.0), when Silero VAD says the voice stopped, or when the utterance reaches eight seconds. On a Mac this is the 1.7B 8-bit MLX build, about 2.5 GB. It accepts a family-name prompt (`context="家庭成员: 爷爷、妈妈…"`). The app does not claim a fixed 1.1 s.
 3. **iPhone 8 GB.** `Qwen3-ASR-0.6B` 4-bit instead of 1.7B. A 12 GB iPhone uses 1.7B 4-bit.
-4. **Lapel, only if you turn it on.** A personal LoRA for unclear speech, on `BELLE-2/Belle-whisper-large-v3-turbo-zh`, not on Qwen3-ASR. Keep Qwen3-ASR frozen for the table. The phone loads a merged MLX Whisper directory, not a raw PEFT adapter.
+4. **Grandpa, after you tap his track.** A personal LoRA for unclear speech, on `BELLE-2/Belle-whisper-large-v3-turbo-zh`, not on Qwen3-ASR. Qwen3-ASR stays frozen for everyone else. The phone loads a merged MLX Whisper directory, not a raw PEFT adapter. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice.
 
 Do not ship 4-bit QLoRA for this. At 0.8B–1.7B it raised error rates and did not save meaningful memory versus a plain FP16 adapter of about 63 MB.
 
 ## Train Grandpa's LoRA
 
-Record 15–30 minutes of him reading everyday sentences through the same lapel, at the same distance you will use at dinner. Three to five minutes already captures a large part of the gain; thirty minutes is the useful top of the curve.
+Record 15–30 minutes of him reading everyday sentences, at the same distance you will use at dinner. Three to five minutes already captures a large part of the gain; thirty minutes is the useful top of the curve.
 
 Put clips and a manifest in `recordings/grandpa/` (this directory is gitignored):
 
@@ -86,7 +86,7 @@ python3 scripts/train_grandpa_lora.py \
 
 Training needs PyTorch, Transformers, PEFT, and a CUDA GPU. It trains in FP16. Metal cannot run that backward pass, so on a Mac the script exits and saves nothing. It trains the encoder only. The labels are Whisper's decoder prompt (start, Chinese, transcribe, no timestamps, then the text), not the bare sentence. It writes a PyTorch adapter and `metrics.json` with the held-out character error. It will not switch to QLoRA, and the phone will not load this folder.
 
-Ship the adapter only if the held-out error drops and everyone else's clean speech does not get worse by more than 1 point. Merge it into the Whisper base and export MLX weights (`config.json` and `.safetensors`) into the phone's Documents folder as `grandpa-lora`. The app loads that folder for the lapel channel only. A raw PEFT folder is not loaded onto Qwen3-ASR. Optional cleanup of finished lines can use a small local model such as `Qwen3-1.7B` with a few real substitutions. Do not rewrite the live tail.
+Ship the adapter only if the held-out error drops and everyone else's clean speech does not get worse by more than 1 point. Merge it into the Whisper base and export MLX weights (`config.json` and `.safetensors`) into the phone's Documents folder as `grandpa-lora`. After you tap a Sortformer track and name it Grandpa, that track's audio is transcribed with this model. A raw PEFT folder is not loaded onto Qwen3-ASR. Optional cleanup of finished lines can use a small local model such as `Qwen3-1.7B` with a few real substitutions. Do not rewrite the live tail.
 
 ## Screen
 

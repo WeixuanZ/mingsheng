@@ -36,7 +36,6 @@ public final class CaptionViewModel: ObservableObject {
 
     @Published public var hintText: String
 
-    @Published public var lapelConnected = false
     @Published public var downloadFraction: Double?
     @Published public var showModels = false
     @Published public var storedModels: [StoredModel] = []
@@ -153,11 +152,6 @@ public final class CaptionViewModel: ObservableObject {
             for turn in heldTurns { upsert(turn) }
             heldTurns.removeAll()
         }
-    }
-
-    public func toggleLapel() {
-        lapelConnected.toggle()
-        engine.setLapelConnected(lapelConnected)
     }
 
     public func increaseFont() { fontSize = min(72, fontSize + 4) }
@@ -630,24 +624,6 @@ public struct CaptionCanvasView: View {
                 }
                 Button("重试") { vm.retryDownload() }
                     .buttonStyle(.borderedProminent)
-                #if !os(tvOS)
-                VStack(alignment: .leading, spacing: 8) {
-                    Toggle(isOn: Binding(
-                        get: { vm.lapelConnected },
-                        set: { newValue in
-                            if newValue != vm.lapelConnected { vm.toggleLapel() }
-                        }
-                    )) {
-                        Text("领夹麦")
-                            .font(.system(size: 18, weight: .semibold))
-                    }
-                    .tint(ink)
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                #endif
                 Button("完成") { vm.showModels = false }
                     .font(.system(size: 18, weight: .semibold))
             }

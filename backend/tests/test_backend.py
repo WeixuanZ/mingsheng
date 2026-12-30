@@ -47,16 +47,19 @@ def test_local_agreement_monotonic_commit():
     assert final.tentative == ""
 
 
-def test_anchor_slot_binder_grandpa_lapel_and_frozen_centroid():
+def test_anchor_slot_binder_tap_binds_track_and_frozen_centroid():
     binder = AnchorSlotBinder()
     grandpa_ref = [1.0, 0.0, 0.0, 0.0]
     mom_ref = [0.0, 1.0, 0.0, 0.0]
     binder.enroll("grandpa", grandpa_ref)
     binder.enroll("mom", mom_ref)
 
-    # Channel 2 lapel always attributes to Grandpa regardless of short duration or overlap
-    spk = binder.resolve_speaker(track_id=7, audio_channel=2, duration_seconds=0.4, is_overlap=True, embedding=mom_ref)
-    assert spk.id == "grandpa"
+    unbound = binder.resolve_speaker(track_id=7, audio_channel=1, duration_seconds=0.4, is_overlap=True, embedding=mom_ref)
+    assert unbound.id != "grandpa"
+
+    binder.override_binding(track_id=7, speaker_id="grandpa")
+    bound = binder.resolve_speaker(track_id=7, audio_channel=1, duration_seconds=0.4, is_overlap=True, embedding=None)
+    assert bound.id == "grandpa"
 
     # Short <3s backchannel ("嗯") must not rebind track 0
     binder.override_binding(track_id=0, speaker_id="mom")

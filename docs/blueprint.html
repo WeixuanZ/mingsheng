@@ -672,7 +672,7 @@
         For a family member who has trouble hearing, and whose speech is hard to understand, full-screen live Chinese captions across 2–6 overlapping speakers matter more than a web stack. A <strong>native SwiftUI app</strong> on iPhone or Apple Silicon beats Electron. Native <code>AVAudioEngine</code> provides deterministic hardware acoustic echo cancellation (AEC) and multi-channel USB microphone routing, while unified memory lets you partition compute across silicon blocks so live inference never starves the 120 Hz ProMotion UI.
       </p>
       <p class="measure">
-        The single biggest architectural insight from late-2026 benchmarks is <strong>not</strong> to run a single monolithic model. Instead, pair an <strong>Apple Neural Engine (Core ML)</strong> diarization pipeline (<code>FluidAudio</code> running <code>Silero VAD v6</code> + <code>LS-EEND</code> or <code>Sortformer v2.1</code> + <code>CAM++</code> Mandarin voiceprints) with a <strong>dual-speed Chinese ASR engine</strong> (<code>Paraformer-zh-streaming</code> or <code>Qwen3-ASR-0.6B</code> for instant preview; <code>Qwen3-ASR-1.7B</code> 8-bit MLX for high-accuracy, zero-hallucination finalized turns), plus a dedicated personal LoRA track and Channel-2 lapel microphone for Grandpa's soft, unclear speech.
+        The single biggest architectural insight from late-2026 benchmarks is <strong>not</strong> to run a single monolithic model. Instead, pair an <strong>Apple Neural Engine (Core ML)</strong> diarization pipeline (<code>FluidAudio</code> running <code>Silero VAD v6</code> + <code>Sortformer</code>) with a <strong>dual-speed Chinese ASR engine</strong> (<code>Paraformer</code> for the moving tail; <code>Qwen3-ASR</code> for the solid line). Sortformer separates the voices. The track tapped as Grandpa is the only audio sent to a personal Whisper LoRA. There is no second microphone.
       </p>
 
       <div class="verdict-strip">
@@ -689,8 +689,8 @@
           <p>True multi-label overlap diarization on ANE (up to 10 speakers in <code>LS-EEND</code>), bound to enrolled family names on clean &ge; 3 s anchors.</p>
         </div>
         <div class="verdict-col">
-          <div class="verdict-val">Omni USB Mic + Grandpa Lapel</div>
-          <p>Jabra Speak2 75 (full-duplex + Voice Level Normalization) on Ch 1 + wireless lapel on Ch 2 eliminates ~99% of Grandpa diarization errors.</p>
+          <div class="verdict-val">One microphone + Sortformer</div>
+          <p>The phone mixes its microphone into one stream. Sortformer separates the voices. Grandpa's track, after a tap, is the audio sent to the personal LoRA.</p>
         </div>
       </div>
     </section>
@@ -968,7 +968,7 @@
         <div class="col-item">
           <h3>Hardware Hack: Dual-Channel Mic</h3>
           <p>
-            A MacBook's built-in mic array suffers severe inverse-square drop-off across a dining table and picks up fan noise. Place a wired USB-C full-duplex tabletop mic with <strong>Voice Level Normalization</strong>—such as a <strong>Jabra Speak2 75</strong> (4 beamforming MEMS mics, 360° pickup)—at table center on Channel 1, and clip a lightweight wireless lapel mic on Grandpa feeding Channel 2 (avoid directional cardioid mics like Shure MV7 for group pickup, and avoid Bluetooth HFP/SCO). Hardware channel separation yields near-0% diarization error for Grandpa's soft voice.
+            The app uses one microphone. Sortformer separates speakers on that mix. It does not split a second hardware channel, and it does not treat headphones as a separate person.
           </p>
         </div>
         <div class="col-item">
@@ -1017,7 +1017,7 @@
           <rect x="6" y="108" width="104" height="92" fill="#F8FAFC" stroke="#111827" stroke-width="1.5" rx="4" />
           <text x="58" y="134" text-anchor="middle" font-family="Space Grotesk, sans-serif" font-size="13.5" font-weight="700" fill="#111827">AVAudioEngine</text>
           <text x="58" y="154" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#374151">Ch 1: Omni USB</text>
-          <text x="58" y="171" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#115E59">Ch 2: Lapel</text>
+          <text x="58" y="171" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" fill="#115E59">Sortformer</text>
           <text x="58" y="188" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">16 kHz + AEC</text>
 
           <!-- Lane 1: ANE (Core ML) -->
@@ -1050,7 +1050,7 @@
 
           <rect x="530" y="164" width="142" height="46" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" stroke-dasharray="4 2" rx="3" />
           <text x="601" y="184" text-anchor="middle" font-family="Inter, sans-serif" font-size="13" font-weight="600" fill="#1E3A8A">Grandpa LoRA</text>
-          <text x="601" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Ch 2 · Whisper-zh</text>
+          <text x="601" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="#4B5563">Grandpa · Whisper</text>
 
           <!-- Lane 3: CPU & Display (SwiftUI) -->
           <line x1="144" y1="226" x2="676" y2="226" stroke="#E5E7EB" stroke-width="1" />
@@ -1208,7 +1208,7 @@
           <div class="ui-topbar">
             <div class="ui-status">
               <span class="ui-dot"></span>
-              <span>实时字幕运行中 · 双声道麦克风已连接 (Ch 1 桌面全向 / Ch 2 爷爷领夹)</span>
+              <span>实时字幕运行中</span>
             </div>
             <div class="ui-controls">
               <span class="ui-ctrl-pill">A&minus;</span>
@@ -1324,7 +1324,7 @@
           <div class="phase-time">WEEKS 1–2 · PROTOTYPE</div>
           <h3>Audio Pipeline &amp; Model Benchmark</h3>
           <ul>
-            <li>Record 30 min of real family dinner audio (Ch 1 Jabra Speak2 75 + Ch 2 Grandpa lapel) plus 15 min of Grandpa reading everyday phrases.</li>
+            <li>Record 30 min of real family dinner audio on one microphone, plus 15 min of Grandpa reading everyday phrases.</li>
             <li>Build SwiftUI full-screen shell + <code>AVAudioEngine</code> capture streaming PCM over Unix socket to Python <code>mlx-audio</code>.</li>
             <li><strong>Gate:</strong> Benchmark <code>Qwen3-ASR-1.7B</code> vs <code>GLM-ASR-Nano-2512</code> vs <code>Belle-Whisper-v3-turbo-zh</code> on Grandpa's audio; confirm &lt; 600 ms preview and 0 silence hallucinations.</li>
           </ul>
@@ -1335,7 +1335,7 @@
           <ul>
             <li>Integrate <code>FluidAudio</code> (<code>Silero VAD v6</code> + <code>LS-EEND</code> for 5–6 speakers / <code>Sortformer v2.1</code> for &le; 4) on Core ML ANE.</li>
             <li>Add <code>CAM++</code> Core ML/ONNX voiceprint enrollment wizard (&ge; 10 s/person) with frozen Grandpa centroid and &ge; 3 s anchor gating.</li>
-            <li><strong>Gate:</strong> &ge; 90% speaker attribution accuracy on 3+ person dinner clips; near-100% accuracy on Grandpa's Ch 2 lapel track.</li>
+            <li><strong>Gate:</strong> &ge; 90% speaker attribution accuracy on 3+ person dinner clips, after the Grandpa track has been tapped.</li>
           </ul>
         </div>
         <div class="phase-col">

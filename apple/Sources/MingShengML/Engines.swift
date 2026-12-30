@@ -85,8 +85,6 @@ public final class MockDinnerReplayEngine: SpeechEngine, @unchecked Sendable {
         task = nil
     }
 
-    public func setLapelConnected(_ connected: Bool) {}
-
     public func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?) {}
 
     public func reassignSpeaker(turnId: String, newSpeakerId: String) async {

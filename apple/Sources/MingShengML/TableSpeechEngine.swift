@@ -20,9 +20,12 @@ public enum ModelSpeechError: LocalizedError, Sendable {
     }
 }
 
-/// Optional lapel model. Absent means channel 2 is still Qwen3-ASR, labeled 爷爷.
+/// Optional personal model for one speaker. Absent means every track stays on Qwen3-ASR.
 /// Present means a merged Whisper export (config.json and safetensors), not a raw PEFT folder.
-public enum LapelWeights {
+/// Sortformer assigns the track. A tap binds that track to `speakerId`. Only that speaker uses this model.
+public enum PersonalLoRA {
+    public static let speakerId = "grandpa"
+
     public static func directory() -> URL? {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
             return nil
@@ -34,32 +37,33 @@ public enum LapelWeights {
     }
 }
 
-/// Paraformer draws the unsettled line. Qwen3-ASR locks it.
+/// Paraformer draws the unsettled line. Qwen3-ASR locks everyone else.
 /// Sortformer names the track. A tap binds that track.
-/// Channel 2 is the lapel: always 爷爷, and the merged LoRA when that export is present.
+/// The bound Grandpa track is locked by the personal Whisper model when that export is present.
 public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     public private(set) var engineName: String
 
     private let tier: HardwareTier
-    private let audio = DualChannelAudioCapture()
+    private let audio = MicrophoneCapture()
     private var binder: AnchorSlotBinder
     private let lock = NSLock()
+    private let inferLock = NSLock()
 
     private var paraformer: ParaformerManager?
     private var qwen: Qwen3ASRModel?
-    private var lapelModel: WhisperModel?
+    private var personal: WhisperModel?
     private var sortformer: SortformerDiarizer?
     private var vad: VadManager?
 
     private var tableIn: [Float] = []
-    private var lapelIn: [Float] = []
     private var table = Stream()
-    private var lapel = Stream()
     private var trackId = 0
     private var overlap = false
     private var overlapNames: [String] = []
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
+    private var utteranceAudio: [String: [Float]] = [:]
+    private var utteranceOrder: [String] = []
     private var isActive = false
     private var loopTask: Task<Void, Never>?
     private var onEvent: (@Sendable (CompanionMessage) -> Void)?
@@ -131,13 +135,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             throw ModelSpeechError.modelsUnavailable(ModelMirror.explain(error))
         }
 
-        if let directory = LapelWeights.directory() {
+        if let directory = PersonalLoRA.directory() {
             do {
-                lapelModel = try await WhisperModel.fromDirectory(directory)
+                personal = try await WhisperModel.fromDirectory(directory)
             } catch {
-                throw ModelSpeechError.modelsUnavailable("领夹模型无法加载")
+                throw ModelSpeechError.modelsUnavailable("LoRA")
             }
-            engineName += " + lapel"
+            engineName += " + grandpa-lora"
         }
 
         isActive = true
@@ -147,14 +151,10 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             engine: engineName,
             speakers: profiles
         ))
-        try audio.start(enableVoiceProcessingAEC: true) { [weak self] channel, samples in
+        try audio.start(enableVoiceProcessingAEC: true) { [weak self] samples in
             guard let self, self.isActive, !samples.isEmpty else { return }
             self.lock.lock()
-            if channel == 2 {
-                self.lapelIn.append(contentsOf: samples)
-            } else {
-                self.tableIn.append(contentsOf: samples)
-            }
+            self.tableIn.append(contentsOf: samples)
             self.lock.unlock()
         }
         loopTask = Task { [weak self] in
@@ -169,10 +169,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         #endif
-    }
-
-    public func setLapelConnected(_ connected: Bool) {
-        audio.setLapelConnected(connected)
     }
 
     public func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?) {
@@ -218,27 +214,41 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     public func reassignSpeaker(turnId: String, newSpeakerId: String) async {
         lock.lock()
         let track = turnTracks[turnId]
+        let audio = utteranceAudio[turnId]
         lock.unlock()
         if let track {
             binder.overrideBinding(trackId: track, speakerId: newSpeakerId)
         }
+        guard newSpeakerId == PersonalLoRA.speakerId,
+              let audio, audio.count > 1_600,
+              let profile = binder.profile(for: newSpeakerId) else { return }
+        let started = ContinuousClock.now
+        let text = personalText(audio)
+        guard !text.isEmpty else { return }
+        let elapsed = max(0, Int(started.duration(to: .now) / .milliseconds(1)))
+        onEvent?(.captionUpsert(CaptionTurn(
+            turnId: turnId,
+            seq: turnSerial,
+            speakerId: profile.id,
+            speakerName: profile.name,
+            colorKey: profile.colorKey,
+            committedText: text,
+            isFinal: true,
+            audioChannel: 1,
+            latencyMs: elapsed
+        )))
     }
 
     private func runLoop() async {
         while isActive && !Task.isCancelled {
             lock.lock()
             let tableChunk = tableIn
-            let lapelChunk = lapelIn
             tableIn.removeAll(keepingCapacity: true)
-            lapelIn.removeAll(keepingCapacity: true)
             lock.unlock()
 
             if !tableChunk.isEmpty {
                 await diarize(tableChunk)
-                await feed(table, samples: tableChunk, channel: 1)
-            }
-            if !lapelChunk.isEmpty {
-                await feed(lapel, samples: lapelChunk, channel: 2)
+                await feed(table, samples: tableChunk)
             }
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
@@ -269,7 +279,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         }
     }
 
-    private func feed(_ stream: Stream, samples: [Float], channel: Int) async {
+    private func feed(_ stream: Stream, samples: [Float]) async {
         guard let vad else { return }
         stream.pending.append(contentsOf: samples)
         if stream.state == nil {
@@ -288,42 +298,40 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             }
             stream.state = result.state
             if result.event?.kind == .speechStart, !stream.speaking {
-                openTurn(stream, channel: channel)
+                openTurn(stream)
             }
             if stream.speaking {
                 stream.utterance.append(contentsOf: chunk)
                 stream.sincePreview += chunk.count
             }
             if result.event?.kind == .speechEnd, stream.speaking {
-                await closeTurn(stream, channel: channel)
+                await closeTurn(stream)
             } else if stream.utterance.count >= maxUtteranceSamples {
-                await closeTurn(stream, channel: channel)
-                openTurn(stream, channel: channel)
+                await closeTurn(stream)
+                openTurn(stream)
             } else if stream.speaking, stream.sincePreview >= previewStride {
-                await preview(stream, channel: channel)
+                await preview(stream)
             }
         }
     }
 
-    private func openTurn(_ stream: Stream, channel: Int) {
+    private func openTurn(_ stream: Stream) {
         stream.speaking = true
         stream.utterance.removeAll(keepingCapacity: true)
         stream.sincePreview = 0
         stream.stabilizer.reset()
         turnSerial += 1
-        stream.track = channel == 2 ? 0 : trackId
-        stream.overlap = channel == 1 && overlap
-        stream.overlapNames = stream.overlap ? overlapNames : []
+        stream.track = trackId
+        stream.overlap = overlap
+        stream.overlapNames = overlap ? overlapNames : []
         stream.started = .now
-        stream.turnId = "t-\(turnSerial)-\(channel)-\(stream.track)"
-        if channel == 1 {
-            lock.lock()
-            turnTracks[stream.turnId] = stream.track
-            lock.unlock()
-        }
+        stream.turnId = "t-\(turnSerial)-\(stream.track)"
+        lock.lock()
+        turnTracks[stream.turnId] = stream.track
+        lock.unlock()
     }
 
-    private func preview(_ stream: Stream, channel: Int) async {
+    private func preview(_ stream: Stream) async {
         guard let paraformer else { return }
         stream.sincePreview = 0
         let audio = stream.utterance
@@ -339,10 +347,10 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         guard !trimmed.isEmpty else { return }
         let update = stream.stabilizer.ingest(hypothesis: trimmed)
         let dotted = update.committed + update.tentative
-        emit(stream: stream, channel: channel, committed: "", tentative: dotted, isFinal: false, started: started)
+        emit(stream: stream, committed: "", tentative: dotted, isFinal: false, started: started)
     }
 
-    private func closeTurn(_ stream: Stream, channel: Int) async {
+    private func closeTurn(_ stream: Stream) async {
         let audio = stream.utterance
         let started = ContinuousClock.now
         stream.speaking = false
@@ -350,28 +358,48 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         stream.sincePreview = 0
         stream.stabilizer.reset()
         guard audio.count > 1_600 else { return }
-        let text = lockText(audio, channel: channel)
+        remember(stream.turnId, audio)
+        let speakerId = stream.overlap ? nil : binder.speakerId(for: stream.track)
+        let text = lockText(audio, speakerId: speakerId)
         guard !text.isEmpty else { return }
-        emit(stream: stream, channel: channel, committed: text, tentative: "", isFinal: true, started: started)
+        emit(stream: stream, committed: text, tentative: "", isFinal: true, started: started)
     }
 
-    private func lockText(_ audio: [Float], channel: Int) -> String {
-        let mx = MLXArray(audio)
-        if channel == 2, let lapelModel {
-            return lapelModel.generate(
-                audio: mx,
-                generationParameters: STTGenerateParameters(language: "zh")
-            ).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func lockText(_ audio: [Float], speakerId: String?) -> String {
+        if speakerId == PersonalLoRA.speakerId, personal != nil {
+            return personalText(audio)
         }
+        inferLock.lock()
+        defer { inferLock.unlock() }
         guard let qwen else { return "" }
-        return qwen.generate(audio: mx, context: contextPrompt, language: "Chinese")
+        return qwen.generate(audio: MLXArray(audio), context: contextPrompt, language: "Chinese")
             .text
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func personalText(_ audio: [Float]) -> String {
+        inferLock.lock()
+        defer { inferLock.unlock() }
+        guard let personal else { return "" }
+        return personal.generate(
+            audio: MLXArray(audio),
+            generationParameters: STTGenerateParameters(language: "zh")
+        ).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func remember(_ turnId: String, _ audio: [Float]) {
+        lock.lock()
+        utteranceAudio[turnId] = audio
+        utteranceOrder.removeAll { $0 == turnId }
+        utteranceOrder.append(turnId)
+        while utteranceOrder.count > 8 {
+            utteranceAudio.removeValue(forKey: utteranceOrder.removeFirst())
+        }
+        lock.unlock()
+    }
+
     private func emit(
         stream: Stream,
-        channel: Int,
         committed: String,
         tentative: String,
         isFinal: Bool,
@@ -379,12 +407,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     ) {
         let profile = binder.resolveSpeaker(
             trackId: stream.track,
-            audioChannel: channel,
+            audioChannel: 1,
             durationSeconds: 0,
-            isOverlap: channel == 1 && stream.overlap,
+            isOverlap: stream.overlap,
             embedding: nil
         )
-        let names = channel == 1 && stream.overlap ? stream.overlapNames : []
+        let names = stream.overlap ? stream.overlapNames : []
         let elapsed = max(0, Int(started.duration(to: .now) / .milliseconds(1)))
         let turn = CaptionTurn(
             turnId: stream.turnId,
@@ -395,9 +423,9 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             committedText: committed,
             tentativeText: tentative,
             isFinal: isFinal,
-            isOverlap: channel == 1 && stream.overlap,
+            isOverlap: stream.overlap,
             overlapSpeakers: names,
-            audioChannel: channel,
+            audioChannel: 1,
             latencyMs: elapsed
         )
         onEvent?(.captionUpsert(turn))

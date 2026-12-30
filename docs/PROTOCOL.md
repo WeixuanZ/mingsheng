@@ -15,10 +15,6 @@ Every message is a UTF-8 JSON object with a `type` field.
   "protocol_version": 1,
   "device_name": "iPhone 17 Pro (Table Center)",
   "engine": "FluidAudio-ANE + Qwen3-ASR-1.7B-4bit",
-  "audio_channels": {
-    "ch1": "Jabra Speak2 75 (360° Omni)",
-    "ch2": "Grandpa Wireless Lapel (Frozen Profile)"
-  },
   "speakers": [
     {"id": "grandpa", "name": "爷爷", "color_key": "grandpa", "is_frozen": true},
     {"id": "mom", "name": "妈妈", "color_key": "spk1", "is_frozen": false},

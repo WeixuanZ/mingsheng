@@ -17,16 +17,19 @@ final class MingShengCoreTests: XCTestCase {
         XCTAssertEqual(finalUpdate.tentative, "")
     }
 
-    func testAnchorSlotBinderRespectsChannel2LapelAndFrozenGrandpaCentroid() {
+    func testTapBindsTrackAndFrozenGrandpaCentroidDoesNotDrift() {
         let binder = AnchorSlotBinder()
         let grandpaRef: [Float] = [1.0, 0.0, 0.0, 0.0]
         binder.enroll(profileId: "grandpa", embedding: grandpaRef)
 
-        // Channel 2 lapel always resolves to Grandpa even on short 0.5s or overlapped segments
-        let ch2 = binder.resolveSpeaker(trackId: 9, audioChannel: 2, durationSeconds: 0.5, isOverlap: true, embedding: [0, 1, 0, 0])
-        XCTAssertEqual(ch2.id, "grandpa")
+        let unbound = binder.resolveSpeaker(trackId: 9, audioChannel: 1, durationSeconds: 0.5, isOverlap: true, embedding: [0, 1, 0, 0])
+        XCTAssertNotEqual(unbound.id, "grandpa")
 
-        // Frozen Grandpa centroid must never drift when receiving a noisy embedding
+        binder.overrideBinding(trackId: 9, speakerId: "grandpa")
+        XCTAssertEqual(binder.speakerId(for: 9), "grandpa")
+        let bound = binder.resolveSpeaker(trackId: 9, audioChannel: 1, durationSeconds: 0.4, isOverlap: true, embedding: nil)
+        XCTAssertEqual(bound.id, "grandpa")
+
         _ = binder.resolveSpeaker(trackId: 0, audioChannel: 1, durationSeconds: 4.0, isOverlap: false, embedding: [0.9, 0.4, 0, 0])
         XCTAssertEqual(binder.profile(for: "grandpa")?.embedding, grandpaRef)
     }

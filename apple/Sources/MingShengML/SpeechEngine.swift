@@ -64,41 +64,29 @@ public protocol SpeechEngine: AnyObject, Sendable {
         onEvent: @escaping @Sendable (CompanionMessage) -> Void
     ) async throws
     func stop() async
-    /// When true, a real second channel is Grandpa's lapel. A stereo microphone stays one table.
-    func setLapelConnected(_ connected: Bool)
     func reassignSpeaker(turnId: String, newSpeakerId: String) async
     func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?)
 }
 
-/// 16 kHz capture. Every channel of one microphone is mixed into the table.
-/// A second channel is treated as Grandpa's lapel only after `setLapelConnected(true)`.
+/// 16 kHz capture. Every channel of the microphone is mixed into one stream.
 /// Voice-processing AEC is enabled before the tap is installed.
-public final class DualChannelAudioCapture: @unchecked Sendable {
+public final class MicrophoneCapture: @unchecked Sendable {
 #if os(tvOS)
     public init() {}
-    public func setLapelConnected(_ connected: Bool) {}
     public func start(
         enableVoiceProcessingAEC: Bool = true,
-        onPCMFrame: @escaping @Sendable (_ channel: Int, _ samples: [Float]) -> Void
+        onPCM: @escaping @Sendable (_ samples: [Float]) -> Void
     ) throws {}
     public func stop() {}
 #else
     private let engine = AVAudioEngine()
-    private let stateLock = NSLock()
-    private var lapelConnected = false
     private var isRunning = false
 
     public init() {}
 
-    public func setLapelConnected(_ connected: Bool) {
-        stateLock.lock()
-        lapelConnected = connected
-        stateLock.unlock()
-    }
-
     public func start(
         enableVoiceProcessingAEC: Bool = true,
-        onPCMFrame: @escaping @Sendable (_ channel: Int, _ samples: [Float]) -> Void
+        onPCM: @escaping @Sendable (_ samples: [Float]) -> Void
     ) throws {
         guard !isRunning else { return }
         let inputNode = engine.inputNode
@@ -111,18 +99,16 @@ public final class DualChannelAudioCapture: @unchecked Sendable {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw NSError(domain: "MingShengAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "麦克风不可用"])
         }
-        let inputChannels = max(1, Int(inputFormat.channelCount))
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: 16_000,
-            channels: AVAudioChannelCount(min(2, inputChannels)),
+            channels: 1,
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
             throw NSError(domain: "MingShengAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "麦克风不可用"])
         }
 
-        inputNode.installTap(onBus: 0, bufferSize: 1600, format: inputFormat) { [weak self] buffer, _ in
-            guard let self else { return }
+        inputNode.installTap(onBus: 0, bufferSize: 1600, format: inputFormat) { buffer, _ in
             let frameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * (16_000.0 / inputFormat.sampleRate)) + 16
             guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: frameCapacity) else { return }
             var error: NSError?
@@ -139,24 +125,7 @@ public final class DualChannelAudioCapture: @unchecked Sendable {
             guard error == nil, let floatData = outBuffer.floatChannelData else { return }
             let count = Int(outBuffer.frameLength)
             guard count > 0 else { return }
-            let channelCount = Int(targetFormat.channelCount)
-            self.stateLock.lock()
-            let split = self.lapelConnected && channelCount >= 2
-            self.stateLock.unlock()
-            if split {
-                onPCMFrame(1, Array(UnsafeBufferPointer(start: floatData[0], count: count)))
-                onPCMFrame(2, Array(UnsafeBufferPointer(start: floatData[1], count: count)))
-                return
-            }
-            var mixed = [Float](repeating: 0, count: count)
-            let scale = 1 / Float(channelCount)
-            for channel in 0..<channelCount {
-                let samples = floatData[channel]
-                for index in 0..<count {
-                    mixed[index] += samples[index] * scale
-                }
-            }
-            onPCMFrame(1, mixed)
+            onPCM(Array(UnsafeBufferPointer(start: floatData[0], count: count)))
         }
 
         engine.prepare()
