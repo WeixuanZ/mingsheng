@@ -366,6 +366,15 @@ public final class CaptionViewModel: ObservableObject {
 
     private func upsert(_ turn: CaptionTurn) {
         if turn.isFinal, turn.committedText.isEmpty, turn.tentativeText.isEmpty {
+            if let idx = turns.firstIndex(where: { $0.turnId == turn.turnId }),
+               !turns[idx].tentativeText.isEmpty,
+               turns[idx].tentativeText != "…" {
+                turns[idx].committedText = turns[idx].tentativeText
+                turns[idx].tentativeText = ""
+                turns[idx].isFinal = true
+                retire(turn.turnId)
+                return
+            }
             turns.removeAll { $0.turnId == turn.turnId }
             retire(turn.turnId)
             return

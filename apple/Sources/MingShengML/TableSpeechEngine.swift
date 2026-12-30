@@ -140,7 +140,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         }
         let session = AVAudioSession.sharedInstance()
         // Call processing keeps one nearby voice and deletes the others. The table needs the raw microphone.
-        if (try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])) == nil {
+        if (try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])) == nil,
+           (try? session.setCategory(.playAndRecord, mode: .measurement, options: [])) == nil {
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         }
         try? session.setPreferredSampleRate(48_000)
@@ -275,7 +276,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         guard next != previous, let audio, audio.count >= 6_400 else { return }
         let started = ContinuousClock.now
         let text = await lockText(audio, speakerId: folder == nil ? nil : newSpeakerId)
-        guard Self.readablePreview(text.text) else { return }
+        guard Self.readableFinal(text.text) else { return }
         lock.lock()
         turnDecoder[turnId] = text.decoder
         lock.unlock()
@@ -315,10 +316,14 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     /// A beam aimed at one side of the phone drops the person opposite. Hear every direction.
     private static func hearTheWholeTable(_ session: AVAudioSession) {
         guard let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { return }
+        let source = mic.dataSources?.first {
+            $0.supportedPolarPatterns?.contains(.omnidirectional) == true
+        } ?? mic.selectedDataSource
+        if let source, source.supportedPolarPatterns?.contains(.omnidirectional) == true {
+            try? source.setPreferredPolarPattern(.omnidirectional)
+            try? mic.setPreferredDataSource(source)
+        }
         try? session.setPreferredInput(mic)
-        guard let source = mic.selectedDataSource ?? mic.dataSources?.first,
-              source.supportedPolarPatterns?.contains(.omnidirectional) == true else { return }
-        try? source.setPreferredPolarPattern(.omnidirectional)
     }
 
     /// Table rumble is not speech. Voices sit above 80 Hz.
@@ -476,27 +481,22 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                     stream.sampleOrigin = cursor
                 }
             } else if stream.speaking, !previewBusy, stream.sincePreview >= previewStride(stream) {
-                lock.lock()
-                let locking = lockingSeconds
-                lock.unlock()
-                if locking <= 0.25 {
-                    previewBusy = true
-                    stream.sincePreview = 0
-                    let audio = stream.utterance
-                    let turnId = stream.turnId
-                    let track = stream.track
-                    let overlap = stream.overlap
-                    let names = stream.overlapNames
-                    Task { [weak self] in
-                        await self?.preview(
-                            audio: audio,
-                            turnId: turnId,
-                            track: track,
-                            overlap: overlap,
-                            names: names
-                        )
-                        self?.previewBusy = false
-                    }
+                previewBusy = true
+                stream.sincePreview = 0
+                let audio = stream.utterance
+                let turnId = stream.turnId
+                let track = stream.track
+                let overlap = stream.overlap
+                let names = stream.overlapNames
+                Task { [weak self] in
+                    await self?.preview(
+                        audio: audio,
+                        turnId: turnId,
+                        track: track,
+                        overlap: overlap,
+                        names: names
+                    )
+                    self?.previewBusy = false
                 }
             }
         }
