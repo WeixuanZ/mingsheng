@@ -38,8 +38,8 @@ public enum PersonalLoRA {
 }
 
 /// Paraformer draws the unsettled line. Qwen3-ASR locks everyone else.
-/// Sortformer names the track. A tap binds that track.
-/// The bound Grandpa track is locked by the personal Whisper model when that export is present.
+/// Sortformer splits the mix into speaker slots. Each slot is its own line.
+/// A tap binds that slot. The bound Grandpa slot is locked by the personal Whisper model.
 public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     public private(set) var engineName: String
 
@@ -55,11 +55,11 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var sortformer: SortformerDiarizer?
     private var vad: VadManager?
 
-    private var tableIn: [Float] = []
-    private var table = Stream()
-    private var trackId = 0
-    private var overlap = false
-    private var overlapNames: [String] = []
+    private var pendingIn: [Float] = []
+    private var lanes: [Int: Stream] = [:]
+    private var laneFedUntil: [Int: Int] = [:]
+    private var seenSamples = 0
+    private var audioBuffer: [Float] = []
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
     private var utteranceAudio: [String: [Float]] = [:]
@@ -154,7 +154,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         try audio.start(enableVoiceProcessingAEC: true) { [weak self] samples in
             guard let self, self.isActive, !samples.isEmpty else { return }
             self.lock.lock()
-            self.tableIn.append(contentsOf: samples)
+            self.pendingIn.append(contentsOf: samples)
             self.lock.unlock()
         }
         loopTask = Task { [weak self] in
@@ -248,41 +248,88 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private func runLoop() async {
         while isActive && !Task.isCancelled {
             lock.lock()
-            let tableChunk = tableIn
-            tableIn.removeAll(keepingCapacity: true)
+            let chunk = pendingIn
+            pendingIn.removeAll(keepingCapacity: true)
             lock.unlock()
 
-            if !tableChunk.isEmpty {
-                await diarize(tableChunk)
-                await feed(table, samples: tableChunk)
+            if !chunk.isEmpty {
+                await separate(chunk)
             }
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
     }
 
-    private func diarize(_ samples: [Float]) async {
+    /// Sortformer returns time ranges per speaker slot. Each slot gets only its own range,
+    /// so a second voice is a second line instead of one mixed caption.
+    private func separate(_ samples: [Float]) async {
+        seenSamples += samples.count
+        audioBuffer.append(contentsOf: samples)
+        let maxKeep = 16_000 * 20
+        if audioBuffer.count > maxKeep {
+            audioBuffer.removeFirst(audioBuffer.count - maxKeep)
+        }
+        let origin = seenSamples - audioBuffer.count
         guard let sortformer else { return }
-        sortformer.addAudio(samples)
         do {
+            sortformer.addAudio(samples)
             guard let update = try sortformer.process() else { return }
-            let current = update.tentativeSegments.max(by: { $0.endTime < $1.endTime })
-                ?? update.finalizedSegments.max(by: { $0.endTime < $1.endTime })
-            guard let latest = current else {
-                setOverlap(false, names: [])
-                return
+            let segments = (update.finalizedSegments + update.tentativeSegments)
+                .filter { $0.endTime > $0.startTime }
+            let now = Float(seenSamples) / 16_000
+            let speakers = Set(segments.map(\.speakerIndex))
+            for speaker in speakers {
+                let mine = segments.filter { $0.speakerIndex == speaker }.sorted { $0.startTime < $1.startTime }
+                let from = laneFedUntil[speaker] ?? 0
+                var ranges: [(Int, Int)] = []
+                for segment in mine {
+                    let start = max(from, Int(segment.startTime * 16_000))
+                    let end = min(seenSamples, Int(segment.endTime * 16_000))
+                    guard end > start else { continue }
+                    if var last = ranges.last, start <= last.1 {
+                        last.1 = max(last.1, end)
+                        ranges[ranges.count - 1] = last
+                    } else {
+                        ranges.append((start, end))
+                    }
+                }
+                var pieces: [Float] = []
+                var fedEnd = from
+                for range in ranges {
+                    let lower = max(0, range.0 - origin)
+                    let upper = min(audioBuffer.count, range.1 - origin)
+                    guard upper > lower else { continue }
+                    pieces.append(contentsOf: audioBuffer[lower..<upper])
+                    fedEnd = max(fedEnd, range.1)
+                }
+                guard !pieces.isEmpty else { continue }
+                laneFedUntil[speaker] = fedEnd
+                let stream = lane(speaker)
+                let latest = mine[mine.count - 1]
+                let others = segments.filter {
+                    $0.speakerIndex != speaker && $0.endTime > latest.startTime && $0.startTime < latest.endTime
+                }
+                stream.overlap = !others.isEmpty
+                stream.overlapNames = others.map { name(for: $0.speakerIndex) }
+                await feed(stream, samples: pieces)
             }
-            trackId = latest.speakerIndex
-            let segments = update.finalizedSegments + update.tentativeSegments
-            let others = segments.filter { $0.speakerIndex != latest.speakerIndex && $0.endTime > latest.startTime }
-            var names: [String] = [name(for: latest.speakerIndex)]
-            for speaker in others {
-                let label = name(for: speaker.speakerIndex)
-                if !names.contains(label) { names.append(label) }
+            for speaker in Array(lanes.keys) {
+                guard let stream = lanes[speaker], stream.speaking else { continue }
+                let latestEnd = segments.filter { $0.speakerIndex == speaker }.map(\.endTime).max() ?? 0
+                if now - latestEnd > 0.45 {
+                    await closeTurn(stream)
+                }
             }
-            setOverlap(!others.isEmpty, names: names)
         } catch {
             fail("说话人分离已停止。")
         }
+    }
+
+    private func lane(_ speaker: Int) -> Stream {
+        if let existing = lanes[speaker] { return existing }
+        let created = Stream()
+        created.track = speaker
+        lanes[speaker] = created
+        return created
     }
 
     private func feed(_ stream: Stream, samples: [Float]) async {
@@ -327,9 +374,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         stream.sincePreview = 0
         stream.stabilizer.reset()
         turnSerial += 1
-        stream.track = trackId
-        stream.overlap = overlap
-        stream.overlapNames = overlap ? overlapNames : []
+        stream.overlapNames = stream.overlap ? stream.overlapNames : []
         stream.started = .now
         stream.turnId = "t-\(turnSerial)-\(stream.track)"
         lock.lock()
@@ -458,15 +503,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             latencyMs: elapsed
         )
         onEvent?(.captionUpsert(turn))
-    }
-
-    private func setOverlap(_ active: Bool, names: [String]) {
-        overlap = active
-        overlapNames = active ? names : []
-        if table.speaking {
-            table.overlap = overlap
-            table.overlapNames = overlapNames
-        }
     }
 
     private func name(for track: Int) -> String {
