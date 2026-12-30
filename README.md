@@ -204,8 +204,8 @@ To publish:
 
 ```bash
 # set MARKETING_VERSION in apple/project.yml to the same number, commit, then
-git tag v1.2.1
-git push origin v1.2.1
+git tag v1.2.2
+git push origin v1.2.2
 ```
 
 The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.

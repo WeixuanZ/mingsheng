@@ -999,7 +999,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     }
 
     /// The diarizer lags the words. Wait only when it has not yet covered this sentence.
-    static func spansCover(_ spans: [SpeechSpan], origin: Int, count: Int) -> Bool {
+    private static func spansCover(_ spans: [SpeechSpan], origin: Int, count: Int) -> Bool {
         let labeledThrough = spans.map(\.end).max() ?? 0
         return labeledThrough >= origin + count / 2
     }
@@ -1022,7 +1022,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         inferLock.lock()
         defer { inferLock.unlock() }
         guard let qwen else { return ("", "qwen") }
-        let text = tidy(qwen.generate(audio: MLXArray(audio), context: recentContext, language: "Chinese")
+        let text = Self.tidy(qwen.generate(audio: MLXArray(audio), context: recentContext, language: "Chinese")
             .text
             .trimmingCharacters(in: .whitespacesAndNewlines))
         return (text, "qwen")
@@ -1039,7 +1039,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private func whisperText(_ model: WhisperModel, _ audio: [Float]) -> String {
         inferLock.lock()
         defer { inferLock.unlock() }
-        return tidy(model.generate(
+        return Self.tidy(model.generate(
             audio: MLXArray(audio),
             generationParameters: STTGenerateParameters(language: "zh")
         ).text.trimmingCharacters(in: .whitespacesAndNewlines))
