@@ -77,6 +77,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var mix = Stream()
     private var noiseFloor: Float = 0.01
     private var sortformerHeld = 0
+    private var catchUpUntil = 0
     private var nextSample = 0
     private var spans: [SpeechSpan] = []
     private var embedder: CampPlusEmbedder?
@@ -96,7 +97,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var loopTask: Task<Void, Never>?
     private var onEvent: (@Sendable (CompanionMessage) -> Void)?
     private var profiles: [SpeakerProfile] = []
-    private var contextPrompt = ""
+    private var recentContext = ""
     private let progressLock = NSLock()
     private var progressHandler: (@Sendable (ModelFetchUpdate) -> Void)?
 
@@ -128,7 +129,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     ) async throws {
         self.profiles = profiles
         binder = AnchorSlotBinder(profiles: profiles, minAnchorSeconds: 1.0, similarityThreshold: 0.64)
-        contextPrompt = Self.familyContext(profiles)
         self.onEvent = onEvent
 
         #if os(iOS)
@@ -136,7 +136,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             throw ModelSpeechError.microphoneDenied
         }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        // Call processing keeps one nearby voice and deletes the others. The table needs the raw microphone.
+        if (try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])) == nil {
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+        }
+        try? session.setPreferredSampleRate(48_000)
+        try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true)
         #endif
 
@@ -170,7 +175,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             engine: engineName,
             speakers: profiles
         ))
-        try audio.start(enableVoiceProcessingAEC: true) { [weak self] samples in
+        try audio.start(enableVoiceProcessingAEC: false) { [weak self] samples in
             guard let self, self.isActive, !samples.isEmpty else { return }
             self.lock.lock()
             self.pendingIn.append(contentsOf: samples)
@@ -193,7 +198,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     public func setProfiles(_ profiles: [SpeakerProfile]) {
         self.profiles = profiles
         binder.replaceProfiles(profiles)
-        contextPrompt = Self.familyContext(profiles)
     }
 
     public func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?) {
@@ -289,12 +293,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         binder.profile(for: speakerId)?.embedding
     }
 
-    private static func familyContext(_ profiles: [SpeakerProfile]) -> String {
-        let names = profiles.map(\.name).filter { !$0.isEmpty }
-        guard !names.isEmpty else { return "" }
-        return "家庭成员: " + names.joined(separator: "、")
-    }
-
     private func runLoop() async {
         while isActive && !Task.isCancelled {
             lock.lock()
@@ -313,7 +311,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     /// Room tone does not open a line. A voice louder than the room does.
     private func ingest(_ samples: [Float]) async {
         observeLevel(samples)
-        let active = mix.speaking || Self.isForeground(samples, floor: noiseFloor)
+        let active = mix.speaking || Self.isForeground(samples, floor: noiseFloor) || nextSample < catchUpUntil
         guard !samples.isEmpty else { return }
         noteSpeakers(samples, run: active)
         await feed(mix, samples: samples)
@@ -362,6 +360,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             guard run || sortformerHeld >= 8_000 else { return }
             sortformerHeld = 0
             guard let update = try sortformer.process() else { return }
+            let keepAfter = nextSample - 16_000 * 30
+            lock.lock()
             spans.removeAll { $0.tentative }
             for segment in update.finalizedSegments {
                 addSpan(segment, tentative: false)
@@ -369,8 +369,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             for segment in update.tentativeSegments {
                 addSpan(segment, tentative: true)
             }
-            let keepAfter = nextSample - 16_000 * 30
             spans.removeAll { $0.end < keepAfter }
+            lock.unlock()
         } catch {
             return
         }
@@ -444,13 +444,18 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
                     stream.sampleOrigin = cursor
                 }
             } else if stream.speaking, !previewBusy, stream.sincePreview >= previewStride(stream) {
-                previewBusy = true
-                stream.sincePreview = 0
-                let audio = stream.utterance
-                let turnId = stream.turnId
-                Task { [weak self] in
-                    await self?.preview(stream, audio: audio, turnId: turnId)
-                    self?.previewBusy = false
+                lock.lock()
+                let locking = lockingSeconds
+                lock.unlock()
+                if locking <= 0.25 {
+                    previewBusy = true
+                    stream.sincePreview = 0
+                    let audio = stream.utterance
+                    let turnId = stream.turnId
+                    Task { [weak self] in
+                        await self?.preview(stream, audio: audio, turnId: turnId)
+                        self?.previewBusy = false
+                    }
                 }
             }
         }
@@ -475,13 +480,13 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let job = PendingTurn(
             audio: stream.utterance,
             origin: stream.sampleOrigin,
-            turnId: stream.turnId,
-            spans: spans
+            turnId: stream.turnId
         )
         stream.speaking = false
         stream.utterance.removeAll(keepingCapacity: true)
         stream.sincePreview = 0
         stream.stabilizer.reset()
+        catchUpUntil = nextSample + 16_000
         guard job.audio.count > 1_600 else { return }
         lock.lock()
         lockingSeconds += Double(job.audio.count) / 16_000
@@ -534,8 +539,87 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             if (0x4E00...0x9FFF).contains(value) { han += 1 }
         }
         guard han >= 2, han * 2 >= chars.count else { return false }
-        if let first = chars.first, chars.allSatisfy({ $0 == first }) { return false }
+        if chars.count >= 4, let first = chars.first, chars.allSatisfy({ $0 == first }) { return false }
         return true
+    }
+
+    /// A finished line may be a single word. A live line waits until two characters are real.
+    static func readableFinal(_ text: String) -> Bool {
+        let chars = Array(text.filter { !$0.isWhitespace })
+        guard !chars.isEmpty else { return false }
+        if chars.contains(where: { $0 == "@" || $0 == "#" || $0 == "\u{FFFD}" }) { return false }
+        var han = 0
+        for char in chars {
+            let value = char.unicodeScalars.first?.value ?? 0
+            if (0x4E00...0x9FFF).contains(value) { han += 1 }
+        }
+        guard han >= 1, han * 2 >= chars.count else { return false }
+        if chars.count >= 4, let first = chars.first, chars.allSatisfy({ $0 == first }) { return false }
+        return true
+    }
+
+    /// A stuck recognizer repeats itself. A real laugh of three stays.
+    static func tidy(_ text: String) -> String {
+        let chars = Array(text)
+        var index = 0
+        var out: [Character] = []
+        while index < chars.count {
+            if let folded = repeatedPhrase(chars, from: index) {
+                out.append(contentsOf: folded.phrase)
+                index += folded.consumed
+                continue
+            }
+            let char = chars[index]
+            var run = 1
+            while index + run < chars.count, chars[index + run] == char { run += 1 }
+            out.append(contentsOf: repeatElement(char, count: run >= 4 ? 2 : run))
+            index += run
+        }
+        return String(out)
+    }
+
+    private static func repeatedPhrase(
+        _ chars: [Character],
+        from index: Int
+    ) -> (phrase: [Character], consumed: Int)? {
+        for length in stride(from: 4, through: 2, by: -1) {
+            guard index + length * 3 <= chars.count else { continue }
+            let phrase = Array(chars[index..<(index + length)])
+            var repeats = 1
+            while index + (repeats + 1) * length <= chars.count {
+                let next = index + repeats * length
+                guard Array(chars[next..<(next + length)]) == phrase else { break }
+                repeats += 1
+            }
+            if repeats >= 3 { return (phrase, repeats * length) }
+        }
+        return nil
+    }
+
+    /// The voice print is the loudest two seconds, not the pauses or the other person at the edges.
+    static func voiceSample(_ audio: [Float]) -> [Float] {
+        let window = 16_000 * 2
+        guard audio.count > window else { return audio }
+        let step = 4_000
+        var bestStart = 0
+        var best = Float(-1)
+        var start = 0
+        while start + window <= audio.count {
+            let level = windowEnergy(audio, start: start, count: window)
+            if level > best {
+                best = level
+                bestStart = start
+            }
+            start += step
+        }
+        return Array(audio[bestStart..<(bestStart + window)])
+    }
+
+    private static func windowEnergy(_ audio: [Float], start: Int, count: Int) -> Float {
+        var energy: Float = 0
+        let end = start + count
+        for index in start..<end { energy += audio[index] * audio[index] }
+        return energy
     }
 
     /// The first four seconds update often. A long sentence is recognized less often, so the lock can keep the GPU.
@@ -610,13 +694,16 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let audio = job.audio
         let origin = job.origin
         let started = ContinuousClock.now
-        let pieces = await pieces(of: audio, origin: origin, spans: job.spans)
+        if !Self.spansCover(spansCopy(), origin: origin, count: audio.count) {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+        }
+        let pieces = await pieces(of: audio, origin: origin, spans: spansCopy())
         var emitted = false
         for (index, piece) in pieces.enumerated() {
             guard piece.audio.count >= 6_400 else { continue }
             if index > 0 { turnSerial += 1 }
             let decoded = await transcribe(piece)
-            guard Self.readablePreview(decoded.text) else { continue }
+            guard Self.readableFinal(decoded.text) else { continue }
             let turnId = index == 0 ? job.turnId : "t-\(turnSerial)-\(decoded.speaker)"
             lock.lock()
             turnTracks[turnId] = decoded.speaker
@@ -652,8 +739,11 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private func label(_ stream: Stream) {
         let origin = stream.sampleOrigin
         let end = origin + max(stream.utterance.count, 1)
+        lock.lock()
+        let snapshot = spans
+        lock.unlock()
         var coverage: [Int: Int] = [:]
-        for span in spans where span.end > origin && span.start < end {
+        for span in snapshot where span.end > origin && span.start < end {
             let count = min(span.end, end) - max(span.start, origin)
             guard count > 0 else { continue }
             coverage[canonical(span.speaker), default: 0] += count
@@ -871,6 +961,18 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         return (audio, trusted)
     }
 
+    private func spansCopy() -> [SpeechSpan] {
+        lock.lock()
+        defer { lock.unlock() }
+        return spans
+    }
+
+    /// The diarizer lags the words. Wait only when it has not yet covered this sentence.
+    static func spansCover(_ spans: [SpeechSpan], origin: Int, count: Int) -> Bool {
+        let labeledThrough = spans.map(\.end).max() ?? 0
+        return labeledThrough >= origin + count / 2
+    }
+
     private func changePoints(_ hit: [SpeechSpan], origin: Int, end: Int) -> [Int] {
         var points: Set<Int> = [origin, end]
         for span in hit {
@@ -889,9 +991,9 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         inferLock.lock()
         defer { inferLock.unlock() }
         guard let qwen else { return ("", "qwen") }
-        let text = qwen.generate(audio: MLXArray(audio), context: contextPrompt, language: "Chinese")
+        let text = tidy(qwen.generate(audio: MLXArray(audio), context: recentContext, language: "Chinese")
             .text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: .whitespacesAndNewlines))
         return (text, "qwen")
     }
 
@@ -906,10 +1008,10 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private func whisperText(_ model: WhisperModel, _ audio: [Float]) -> String {
         inferLock.lock()
         defer { inferLock.unlock() }
-        return model.generate(
+        return tidy(model.generate(
             audio: MLXArray(audio),
             generationParameters: STTGenerateParameters(language: "zh")
-        ).text.trimmingCharacters(in: .whitespacesAndNewlines)
+        ).text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private func remember(_ turnId: String, _ audio: [Float]) {
@@ -975,12 +1077,16 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             latencyMs: elapsed
         )
         onEvent?(.captionUpsert(turn))
+        if isFinal, committed.count >= 2 {
+            recentContext = String(committed.suffix(24))
+        }
     }
 
     /// Keep a voice on the same slot when Sortformer swaps the index.
     private func stableTrack(_ track: Int, audio: [Float]) async -> Int {
-        guard audio.count >= 8_000, let embedder else { return track }
-        guard let vector = try? await embedder.embed(audio: audio) else { return track }
+        let sample = Self.voiceSample(Self.forRecognition(audio, floor: noiseFloor))
+        guard sample.count >= 8_000, let embedder else { return track }
+        guard let vector = try? await embedder.embed(audio: sample) else { return track }
         var bestTrack = track
         var bestScore = trackVoice[track].map { CampPlusEmbedder.cosine(vector, $0) } ?? 0
         let own = bestScore
@@ -1052,7 +1158,6 @@ private struct PendingTurn {
     var audio: [Float]
     var origin: Int
     var turnId: String
-    var spans: [SpeechSpan]
 }
 
 private struct SpeechSpan {

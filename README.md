@@ -27,7 +27,7 @@ The moving tail is **Paraformer**, rerun on the words so far. It is the batch mo
 
 A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills in the tail while they are still talking. Qwen3-ASR replaces it when they pause. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
 
-The phone learns how loud the room is while nobody close is speaking. Steady noise and a distant voice do not open a line. A voice at the table does, including a quiet one, because it sits above the room. There is no separate denoiser. The one in this stack needs a loudspeaker reference, and feeding it silence made speech worse and slower. MossFormer2 is the separation model, and it runs only when two voices overlap for about a second. Sortformer uses its balanced setting, so a voice is less likely to change identity. The locked line is recognized while that voice is being matched, instead of one after the other. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. Three or more voices at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
+The phone learns how loud the room is while nobody close is speaking. Steady noise and a distant voice do not open a line. A voice at the table does, including a quiet one, because it sits above the room. The microphone is left raw. The phone's call processing keeps one nearby voice and deletes the others, which is the wrong thing at a table. There is no separate denoiser. The one in this stack needs a loudspeaker reference, and feeding it silence made speech worse and slower. MossFormer2 is the separation model, and it runs only when two voices overlap for about a second. Sortformer uses its balanced setting. A locked line waits a moment only when that voice has not been labeled yet. The voice print is the loudest two seconds of the sentence, so a pause does not change who it is. The live preview steps aside while the locked line is being written. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. Three or more voices at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
 
 ```mermaid
 flowchart TD
@@ -193,8 +193,8 @@ To publish:
 
 ```bash
 # set MARKETING_VERSION in apple/project.yml to the same number, commit, then
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.
