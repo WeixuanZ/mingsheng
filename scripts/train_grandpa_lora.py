@@ -1,11 +1,11 @@
-"""Optional personal LoRA for one hard-to-understand voice.
+"""Train an FP16 LoRA for one hard-to-understand voice.
 
 FP16/BF16 plain LoRA (r=16, alpha=32). Not 4-bit QLoRA.
 Targets encoder attention and the feed-forward layers.
 Base is BELLE-2/Belle-whisper-large-v3-turbo-zh.
-Do not train this into Qwen3-ASR. Everyone else stays on Qwen3-ASR.
-After training, merge the adapter and export MLX weights to Documents/grandpa-lora.
-Sortformer separates the voices. Once that track is tapped as Grandpa, his audio goes to this model.
+Do not train this into Qwen3-ASR. Everyone without a model stays on Qwen3-ASR.
+After training, merge the adapter and export MLX weights to Documents/loras/<name>.
+In the app, add that person, attach <name>, and tap their voice.
 """
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def validate_dataset_dir(dataset_dir: Path) -> list[dict[str, str]]:
         records.append({"audio": str(item["audio"]), "text": str(item["text"])})
     if len(records) < 10:
         raise ValueError(
-            f"Found only {len(records)} clips; record at least 3-5 minutes (~30+ utterances) of Grandpa's voice."
+            f"Found only {len(records)} clips; record at least 3-5 minutes (~30+ utterances)."
         )
     return records
 
@@ -67,12 +67,12 @@ def build_training_plan(cfg: GrandpaLoRAConfig, dataset_dir: Path, output_dir: P
         },
         "dataset_dir": str(dataset_dir),
         "output_dir": str(output_dir),
-        "safety_gate": "Deploy only if held-out Grandpa CER improves and clean family CER does not regress >1.0 pp.",
+        "safety_gate": "Deploy only if held-out CER improves and other speakers' clean CER does not regress >1.0 pp.",
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train FP16 Encoder+FFN LoRA for Grandpa's voice")
+    parser = argparse.ArgumentParser(description="Train an FP16 encoder and FFN LoRA for one voice")
     parser.add_argument("--base-model", default=GrandpaLoRAConfig.base_model)
     parser.add_argument("--dataset-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -152,7 +152,7 @@ def train(cfg: GrandpaLoRAConfig, records: list[dict[str, str]], dataset_dir: Pa
         encoding="utf-8",
     )
     print(json.dumps({"output_dir": str(output_dir), "held_out_cer": held_out_cer, "format": "peft-adapter"}, ensure_ascii=False))
-    print("Saved a PyTorch adapter. The phone does not load this folder. Merge it and export MLX weights to Documents/grandpa-lora.")
+    print("Saved a PyTorch adapter. The phone does not load this folder. Merge it and export MLX weights to Documents/loras/<name>.")
 
 
 def _read_wav(path: Path) -> list[float]:

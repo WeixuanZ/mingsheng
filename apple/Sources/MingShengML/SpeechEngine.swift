@@ -65,6 +65,7 @@ public protocol SpeechEngine: AnyObject, Sendable {
     ) async throws
     func stop() async
     func reassignSpeaker(turnId: String, newSpeakerId: String) async
+    func voiceprint(for speakerId: String) -> [Float]?
     func setProfiles(_ profiles: [SpeakerProfile])
     func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?)
 }

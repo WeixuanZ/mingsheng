@@ -95,6 +95,34 @@ public final class AnchorSlotBinder: @unchecked Sendable {
         }
     }
 
+    /// The enrolled person this voice matches, when the best score clears the threshold and the next one.
+    public func enrolledMatch(for embedding: [Float]) -> String? {
+        let norm = Self.l2Normalize(embedding)
+        var bestId: String?
+        var best: Float = -1
+        var second: Float = -1
+        for (id, profile) in profiles {
+            guard let ref = profile.embedding, ref.count == norm.count else { continue }
+            let score = Self.cosineSimilarity(ref, norm)
+            if score > best {
+                second = best
+                best = score
+                bestId = id
+            } else if score > second {
+                second = score
+            }
+        }
+        guard let bestId, best >= similarityThreshold else { return nil }
+        guard second < similarityThreshold || best >= second + 0.06 else { return nil }
+        return bestId
+    }
+
+    public func freeze(profileId: String) {
+        guard var existing = profiles[profileId] else { return }
+        existing.isFrozen = true
+        profiles[profileId] = existing
+    }
+
     private func bestMatchingProfile(for normVec: [Float]) -> String? {
         var bestId: String?
         var bestScore: Float = similarityThreshold

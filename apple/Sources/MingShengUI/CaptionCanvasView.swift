@@ -21,7 +21,9 @@ public extension Color {
 @MainActor
 public final class CaptionViewModel: ObservableObject {
     @Published public var turns: [CaptionTurn] = []
-    @Published public var speakers: [SpeakerProfile] = SpeakerProfile.defaultFamily
+    @Published public var speakers: [SpeakerProfile] = []
+    @Published public var loraFolders: [String] = []
+    @Published public var showPeople = false
     @Published public var fontSize: CGFloat
     @Published public var isDarkMode: Bool = true
     @Published public var isPaused: Bool = false
@@ -102,14 +104,18 @@ public final class CaptionViewModel: ObservableObject {
         if let saved = Self.loadSpeakers() {
             speakers = saved
         }
+        refreshLoRAFolders()
     }
 
     private static let speakersKey = "mingsheng.speakers"
+
+    private static let stockIDs: Set<String> = ["grandpa", "mom", "son", "daughter", "guest"]
 
     private static func loadSpeakers() -> [SpeakerProfile]? {
         guard let data = UserDefaults.standard.data(forKey: speakersKey),
               let saved = try? JSONDecoder().decode([SpeakerProfile].self, from: data),
               !saved.isEmpty else { return nil }
+        if Set(saved.map(\.id)) == stockIDs { return nil }
         return saved
     }
 
@@ -129,9 +135,22 @@ public final class CaptionViewModel: ObservableObject {
     }
 
     public func removeSpeaker(id: String) {
-        guard speakers.count > 1 else { return }
         speakers.removeAll { $0.id == id }
         saveSpeakers()
+    }
+
+    public func setLoRA(_ folder: String?, for id: String) {
+        guard let index = speakers.firstIndex(where: { $0.id == id }) else { return }
+        speakers[index].loraFolder = folder
+        saveSpeakers()
+    }
+
+    public func refreshLoRAFolders() {
+        #if os(tvOS)
+        loraFolders = []
+        #else
+        loraFolders = PersonalModels.folders().map(\.name)
+        #endif
     }
 
     public func startSessionIfNeeded() {
@@ -206,15 +225,28 @@ public final class CaptionViewModel: ObservableObject {
             reassigningTurn = nil
             return
         }
-        Task { await engine.reassignSpeaker(turnId: turnId, newSpeakerId: newSpeakerId) }
-        if let idx = turns.firstIndex(where: { $0.turnId == turnId }),
+        Task {
+            await engine.reassignSpeaker(turnId: turnId, newSpeakerId: newSpeakerId)
+            let vector = engine.voiceprint(for: newSpeakerId)
+            await MainActor.run {
+                guard let vector, let index = speakers.firstIndex(where: { $0.id == newSpeakerId }) else { return }
+                speakers[index].embedding = vector
+                speakers[index].isFrozen = true
+                saveSpeakers()
+            }
+        }
+        if let index = turns.firstIndex(where: { $0.turnId == turnId }),
            let profile = speakers.first(where: { $0.id == newSpeakerId }) {
-            turns[idx].speakerId = profile.id
-            turns[idx].speakerName = profile.name
-            turns[idx].colorKey = profile.colorKey
-            turns[idx].isOverlap = false
-            turns[idx].overlapSpeakers = []
-            relay(.captionUpsert(turns[idx]), fromShare: false)
+            let previousId = turns[index].speakerId
+            let sameVoice = previousId.hasPrefix("track-")
+            for cursor in turns.indices where turns[cursor].turnId == turnId || (sameVoice && turns[cursor].speakerId == previousId) {
+                turns[cursor].speakerId = profile.id
+                turns[cursor].speakerName = profile.name
+                turns[cursor].colorKey = profile.colorKey
+                turns[cursor].isOverlap = false
+                turns[cursor].overlapSpeakers = []
+            }
+            relay(.captionUpsert(turns[index]), fromShare: false)
         }
         reassigningTurn = nil
     }
@@ -444,7 +476,15 @@ public struct CaptionCanvasView: View {
         .background(surface.ignoresSafeArea())
         .onAppear { vm.startSessionIfNeeded() }
         .sheet(item: $vm.reassigningTurn) { turn in
-            speakerSheet(turn)
+            PeopleSheet(vm: vm, turn: turn, ink: ink, mute: mute, surface: surface)
+                #if os(iOS) || os(macOS)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(surface)
+                #endif
+        }
+        .sheet(isPresented: $vm.showPeople) {
+            PeopleSheet(vm: vm, turn: nil, ink: ink, mute: mute, surface: surface)
                 #if os(iOS) || os(macOS)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
@@ -533,6 +573,10 @@ public struct CaptionCanvasView: View {
             icon(vm.isPaused ? "play.fill" : "pause.fill", label: vm.isPaused ? "继续" : "暂停", prominent: true, action: vm.togglePause)
             #if !os(tvOS)
             icon("tv", label: "大屏") { vm.showBigScreen = true }
+            icon("person.2", label: "人") {
+                vm.refreshLoRAFolders()
+                vm.showPeople = true
+            }
             icon("internaldrive", label: "模型") {
                 vm.refreshModels()
                 vm.showModels = true
@@ -567,10 +611,6 @@ public struct CaptionCanvasView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-    }
-
-    private func speakerSheet(_ turn: CaptionTurn) -> some View {
-        SpeakerSheet(vm: vm, turn: turn, ink: ink, mute: mute, surface: surface)
     }
 
     private var bigScreenSheet: some View {
@@ -719,9 +759,9 @@ public struct CaptionCanvasView: View {
     }
 }
 
-private struct SpeakerSheet: View {
+private struct PeopleSheet: View {
     @ObservedObject var vm: CaptionViewModel
-    let turn: CaptionTurn
+    let turn: CaptionTurn?
     let ink: Color
     let mute: Color
     let surface: Color
@@ -731,55 +771,48 @@ private struct SpeakerSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("这句话是谁说的？")
-                        .font(.system(size: 28, weight: .bold))
+                    Text(turn == nil ? "人" : "这句话是谁说的？")
+                        .font(.system(size: 32, weight: .bold))
                         .foregroundStyle(ink)
-                Text(turn.committedText + turn.tentativeText)
-                    .font(.system(size: 18))
-                    .foregroundStyle(mute)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                ForEach(vm.speakers) { speaker in
+                    if let turn {
+                        Text(turn.committedText + turn.tentativeText)
+                            .font(.system(size: 18))
+                            .foregroundStyle(mute)
+                            .lineLimit(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if vm.speakers.isEmpty {
+                        Text("添加一个人，再把听到的声音交给他。")
+                            .font(.system(size: 17))
+                            .foregroundStyle(mute)
+                    }
+                    ForEach(vm.speakers) { speaker in
+                        personRow(speaker)
+                    }
                     HStack(spacing: 12) {
-                        Button {
-                            vm.reassign(turnId: turn.turnId, to: speaker.id)
-                        } label: {
-                            HStack(spacing: 12) {
-                                Circle()
-                                    .fill(Color(hex: vm.isDarkMode ? speaker.colorKey.darkModeHex : speaker.colorKey.lightModeHex))
-                                    .frame(width: 14, height: 14)
-                                Text(speaker.name)
-                                    .font(.system(size: 22, weight: .semibold))
-                                    .foregroundStyle(ink)
-                                Spacer(minLength: 0)
-                            }
+                        TextField("名字", text: $draft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 18))
+                        Button("添加") {
+                            vm.addSpeaker(named: draft)
+                            draft = ""
                         }
-                        .buttonStyle(.plain)
-                        if vm.speakers.count > 1 {
-                            Button("删除") { vm.removeSpeaker(id: speaker.id) }
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(Color(hex: "#9E3600"))
-                                .buttonStyle(.plain)
-                        }
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+                    .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(card)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
-                HStack(spacing: 12) {
-                    TextField("名字", text: $draft)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 18))
-                    Button("添加") {
-                        vm.addSpeaker(named: draft)
-                        draft = ""
-                    }
-                    .font(.system(size: 18, weight: .semibold))
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-        }
-        Button("取消") { vm.reassigningTurn = nil }
+            Button(turn == nil ? "完成" : "取消") {
+                vm.reassigningTurn = nil
+                vm.showPeople = false
+            }
             .font(.system(size: 17, weight: .semibold))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
@@ -792,6 +825,74 @@ private struct SpeakerSheet: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(surface.ignoresSafeArea())
+        .onAppear { vm.refreshLoRAFolders() }
+    }
+
+    private var card: Color {
+        vm.isDarkMode ? Color(hex: "#1E2228") : Color.white
+    }
+
+    private func personRow(_ speaker: SpeakerProfile) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                guard let turn else { return }
+                vm.reassign(turnId: turn.turnId, to: speaker.id)
+            } label: {
+                HStack(spacing: 12) {
+                    Circle()
+                        .fill(Color(hex: vm.isDarkMode ? speaker.colorKey.darkModeHex : speaker.colorKey.lightModeHex))
+                        .frame(width: 14, height: 14)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(speaker.name)
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(ink)
+                        if let folder = speaker.loraFolder {
+                            Text(folder)
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(mute)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    if turn?.speakerId == speaker.id {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(ink)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            if !vm.loraFolders.isEmpty || speaker.loraFolder != nil {
+                Menu {
+                    Button("无模型") { vm.setLoRA(nil, for: speaker.id) }
+                    ForEach(vm.loraFolders, id: \.self) { folder in
+                        Button(folder) { vm.setLoRA(folder, for: speaker.id) }
+                    }
+                } label: {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(speaker.loraFolder == nil ? mute : ink)
+                        .frame(width: 36, height: 36)
+                }
+            }
+            Button {
+                vm.removeSpeaker(id: speaker.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#9E3600"))
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("删除")
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(card)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(turn?.speakerId == speaker.id ? ink.opacity(0.7) : Color.clear, lineWidth: 1.5)
+        )
     }
 }
 

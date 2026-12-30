@@ -99,6 +99,10 @@ public final class MockDinnerReplayEngine: SpeechEngine, @unchecked Sendable {
         onEventHandler?(.captionUpsert(turn))
     }
 
+    public func voiceprint(for speakerId: String) -> [Float]? {
+        profilesById[speakerId]?.embedding
+    }
+
     public func setProfiles(_ profiles: [SpeakerProfile]) {
         profilesById = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
     }

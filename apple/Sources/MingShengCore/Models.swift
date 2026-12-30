@@ -38,8 +38,10 @@ public struct SpeakerProfile: Identifiable, Codable, Equatable, Sendable {
     public let id: String
     public var name: String
     public var colorKey: SpeakerColorKey
-    /// When true (e.g. Grandpa's post-stroke voice), online unsupervised centroid drift is disabled.
+    /// When true, a later clean stretch does not move this person's voiceprint.
     public var isFrozen: Bool
+    /// Folder name under Documents/loras. Nil means this person stays on Qwen3-ASR.
+    public var loraFolder: String?
     /// Normalized CAM++ / WeSpeaker embedding vector (optional until enrolled).
     public var embedding: [Float]?
 
@@ -49,6 +51,7 @@ public struct SpeakerProfile: Identifiable, Codable, Equatable, Sendable {
         case colorKey = "color_key"
         case isFrozen = "is_frozen"
         case embedding
+        case loraFolder = "lora_folder"
     }
 
     public init(
@@ -56,13 +59,15 @@ public struct SpeakerProfile: Identifiable, Codable, Equatable, Sendable {
         name: String,
         colorKey: SpeakerColorKey,
         isFrozen: Bool = false,
-        embedding: [Float]? = nil
+        embedding: [Float]? = nil,
+        loraFolder: String? = nil
     ) {
         self.id = id
         self.name = name
         self.colorKey = colorKey
         self.isFrozen = isFrozen
         self.embedding = embedding
+        self.loraFolder = loraFolder
     }
 
     public static let defaultFamily: [SpeakerProfile] = [

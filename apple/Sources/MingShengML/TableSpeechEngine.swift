@@ -20,26 +20,44 @@ public enum ModelSpeechError: LocalizedError, Sendable {
     }
 }
 
-/// Optional personal model for one speaker. Absent means every track stays on Qwen3-ASR.
-/// Present means a merged Whisper export (config.json and safetensors), not a raw PEFT folder.
-/// Sortformer assigns the track. A tap binds that track to `speakerId`. Only that speaker uses this model.
-public enum PersonalLoRA {
-    public static let speakerId = "grandpa"
+/// A merged Whisper export for one person. The folder name is what you attach to that person.
+/// Look in Documents/loras/<name>, and also Documents/grandpa-lora from an older install.
+public enum PersonalModels {
+    public struct Folder: Identifiable, Sendable, Equatable {
+        public var id: String { name }
+        public var name: String
+        public var url: URL
+    }
 
-    public static func directory() -> URL? {
+    public static func folders() -> [Folder] {
         guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
-            return nil
+            return []
         }
-        let url = docs.appendingPathComponent("grandpa-lora")
-        let config = url.appendingPathComponent("config.json")
-        guard FileManager.default.fileExists(atPath: config.path) else { return nil }
-        return url
+        var found: [Folder] = []
+        let root = docs.appendingPathComponent("loras", isDirectory: true)
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) {
+            for name in names.sorted() {
+                let url = root.appendingPathComponent(name, isDirectory: true)
+                if FileManager.default.fileExists(atPath: url.appendingPathComponent("config.json").path) {
+                    found.append(Folder(name: name, url: url))
+                }
+            }
+        }
+        let legacy = docs.appendingPathComponent("grandpa-lora", isDirectory: true)
+        if FileManager.default.fileExists(atPath: legacy.appendingPathComponent("config.json").path),
+           !found.contains(where: { $0.name == "grandpa-lora" }) {
+            found.append(Folder(name: "grandpa-lora", url: legacy))
+        }
+        return found
+    }
+
+    public static func url(named name: String) -> URL? {
+        folders().first { $0.name == name }?.url
     }
 }
 
-/// Paraformer draws the unsettled line. Qwen3-ASR locks everyone else.
-/// Sortformer splits the mix into speaker slots. Each slot is its own line.
-/// A tap binds that slot. The bound Grandpa slot is locked by the personal Whisper model.
+/// Paraformer draws the unsettled line. Qwen3-ASR locks a person who has no model of their own.
+/// A person with a LoRA folder is locked by that Whisper export. Overlap stays on Qwen3-ASR.
 public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     public private(set) var engineName: String
 
@@ -51,7 +69,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     private var paraformer: ParaformerManager?
     private var qwen: Qwen3ASRModel?
-    private var personal: WhisperModel?
+    private var personalModels: [String: WhisperModel] = [:]
     private var sortformer: SortformerDiarizer?
     private var vad: VadManager?
 
@@ -70,6 +88,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var lastReportedLag = -1.0
     private var turnSerial = 0
     private var turnTracks: [String: Int] = [:]
+    private var turnDecoder: [String: String] = [:]
     private var utteranceAudio: [String: [Float]] = [:]
     private var utteranceOrder: [String] = []
     private var isActive = false
@@ -86,7 +105,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
 
     public init(tier: HardwareTier = .detectCurrent()) {
         self.tier = tier
-        self.binder = AnchorSlotBinder()
+        self.binder = AnchorSlotBinder(profiles: [])
         switch tier {
         case .appleSiliconMac: engineName = "Qwen3-ASR-1.7B-8bit + Paraformer"
         case .iPhonePro12GB: engineName = "Qwen3-ASR-1.7B-4bit + Paraformer"
@@ -107,8 +126,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         onEvent: @escaping @Sendable (CompanionMessage) -> Void
     ) async throws {
         self.profiles = profiles
-        binder = AnchorSlotBinder(profiles: profiles)
-        contextPrompt = "家庭成员: " + profiles.map(\.name).joined(separator: "、")
+        binder = AnchorSlotBinder(profiles: profiles, minAnchorSeconds: 1.0, similarityThreshold: 0.64)
+        contextPrompt = Self.familyContext(profiles)
         self.onEvent = onEvent
 
         #if os(iOS)
@@ -143,15 +162,6 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             throw ModelSpeechError.modelsUnavailable(ModelMirror.explain(error))
         }
 
-        if let directory = PersonalLoRA.directory() {
-            do {
-                personal = try await WhisperModel.fromDirectory(directory)
-            } catch {
-                throw ModelSpeechError.modelsUnavailable("LoRA")
-            }
-            engineName += " + grandpa-lora"
-        }
-
         isActive = true
         onEvent(.hello(
             protocolVersion: 1,
@@ -182,7 +192,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     public func setProfiles(_ profiles: [SpeakerProfile]) {
         self.profiles = profiles
         binder.replaceProfiles(profiles)
-        contextPrompt = "家庭成员: " + profiles.map(\.name).joined(separator: "、")
+        contextPrompt = Self.familyContext(profiles)
     }
 
     public func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?) {
@@ -244,16 +254,25 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         lock.lock()
         let track = turnTracks[turnId]
         let audio = utteranceAudio[turnId]
+        let previous = turnDecoder[turnId] ?? "qwen"
         lock.unlock()
         if let track {
             binder.overrideBinding(trackId: track, speakerId: newSpeakerId)
         }
-        guard newSpeakerId == PersonalLoRA.speakerId,
-              let audio, audio.count > 1_600,
-              let profile = binder.profile(for: newSpeakerId) else { return }
+        guard let profile = binder.profile(for: newSpeakerId) else { return }
+        if let audio, audio.count >= 8_000, let embedder, let vector = try? await embedder.embed(audio: audio) {
+            binder.enroll(profileId: newSpeakerId, embedding: vector)
+            binder.freeze(profileId: newSpeakerId)
+        }
+        let folder = profile.loraFolder
+        let next = folder ?? "qwen"
+        guard next != previous, let audio, audio.count >= 6_400 else { return }
         let started = ContinuousClock.now
-        let text = personalText(audio)
-        guard !text.isEmpty else { return }
+        let text = await lockText(audio, speakerId: folder == nil ? nil : newSpeakerId)
+        guard Self.readablePreview(text.text) else { return }
+        lock.lock()
+        turnDecoder[turnId] = text.decoder
+        lock.unlock()
         let elapsed = max(0, Int(started.duration(to: .now) / .milliseconds(1)))
         onEvent?(.captionUpsert(CaptionTurn(
             turnId: turnId,
@@ -261,11 +280,21 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             speakerId: profile.id,
             speakerName: profile.name,
             colorKey: profile.colorKey,
-            committedText: text,
+            committedText: text.text,
             isFinal: true,
             audioChannel: 1,
             latencyMs: elapsed
         )))
+    }
+
+    public func voiceprint(for speakerId: String) -> [Float]? {
+        binder.profile(for: speakerId)?.embedding
+    }
+
+    private static func familyContext(_ profiles: [SpeakerProfile]) -> String {
+        let names = profiles.map(\.name).filter { !$0.isEmpty }
+        guard !names.isEmpty else { return "" }
+        return "家庭成员: " + names.joined(separator: "、")
     }
 
     private func runLoop() async {
@@ -493,14 +522,18 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
             turnTracks[turnId] = speaker
             lock.unlock()
             remember(turnId, piece.audio)
-            let text = lockText(piece.audio, speakerId: piece.overlap ? nil : binder.speakerId(for: speaker))
-            guard Self.readablePreview(text) else { continue }
+            let speakerId = piece.overlap ? nil : binder.speakerId(for: speaker)
+            let decoded = await lockText(piece.audio, speakerId: speakerId)
+            guard Self.readablePreview(decoded.text) else { continue }
+            lock.lock()
+            turnDecoder[turnId] = decoded.decoder
+            lock.unlock()
             emitLine(
                 turnId: turnId,
                 track: speaker,
                 overlap: piece.overlap,
                 names: piece.names,
-                committed: text,
+                committed: decoded.text,
                 tentative: "",
                 isFinal: true,
                 started: started
@@ -752,23 +785,33 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         return points.sorted()
     }
 
-    private func lockText(_ audio: [Float], speakerId: String?) -> String {
-        if speakerId == PersonalLoRA.speakerId, personal != nil {
-            return personalText(audio)
+    private func lockText(_ audio: [Float], speakerId: String?) async -> (text: String, decoder: String) {
+        if let speakerId,
+           let folder = binder.profile(for: speakerId)?.loraFolder,
+           let model = await personalModel(named: folder) {
+            return (whisperText(model, audio), folder)
         }
         inferLock.lock()
         defer { inferLock.unlock() }
-        guard let qwen else { return "" }
-        return qwen.generate(audio: MLXArray(audio), context: contextPrompt, language: "Chinese")
+        guard let qwen else { return ("", "qwen") }
+        let text = qwen.generate(audio: MLXArray(audio), context: contextPrompt, language: "Chinese")
             .text
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (text, "qwen")
     }
 
-    private func personalText(_ audio: [Float]) -> String {
+    private func personalModel(named folder: String) async -> WhisperModel? {
+        if let cached = personalModels[folder] { return cached }
+        guard let url = PersonalModels.url(named: folder) else { return nil }
+        guard let model = try? await WhisperModel.fromDirectory(url) else { return nil }
+        personalModels[folder] = model
+        return model
+    }
+
+    private func whisperText(_ model: WhisperModel, _ audio: [Float]) -> String {
         inferLock.lock()
         defer { inferLock.unlock() }
-        guard let personal else { return "" }
-        return personal.generate(
+        return model.generate(
             audio: MLXArray(audio),
             generationParameters: STTGenerateParameters(language: "zh")
         ).text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -856,6 +899,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let chosen = (bestTrack != track && bestScore >= 0.62 && bestScore > own + 0.08) ? bestTrack : track
         if chosen != track {
             trackAlias[track] = chosen
+        }
+        if let person = binder.enrolledMatch(for: vector) {
+            let bound = binder.speakerId(for: chosen)
+            if bound == nil || bound == person {
+                binder.overrideBinding(trackId: chosen, speakerId: person)
+            }
         }
         if let old = trackVoice[chosen], old.count == vector.count {
             let mixed = zip(old, vector).map { 0.8 * $0 + 0.2 * $1 }

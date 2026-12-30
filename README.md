@@ -27,7 +27,7 @@ The moving tail is **Paraformer**, rerun on the words so far. It is the batch mo
 
 A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills in the tail while they are still talking. Qwen3-ASR replaces it when they pause. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
 
-LocalVQE cleans the microphone before recognition: noise and room sound, not a second person's voice. A second voice becomes its own line only after it has spoken for about half a second. A shorter sound stays inside the sentence, so one cough does not become another person. Sortformer proposes the slots. CAM++ keeps a voice on the same name when that slot number changes. When two people talk over each other for close to a second, MossFormer2 splits that stretch and CAM++ matches each voice to the person who was speaking alone. A confident match is what the LoRA hears after you name it Grandpa. If the match is not confident, the line stays marked 同时说话 until you tap the right name. Three or more voices at the same moment are still mixed.
+LocalVQE cleans the microphone before recognition: noise and room sound, not a second person's voice. A second voice becomes its own line only after it has spoken for about half a second. A shorter sound stays inside the sentence, so one cough does not become another person. Sortformer proposes the slots. CAM++ keeps a voice on the same name when that slot number changes. When two people talk over each other for close to a second, MossFormer2 splits that stretch and CAM++ matches each voice to the person who was speaking alone. A confident match is what that person's model hears after you give the voice their name. If the match is not confident, the line stays marked 同时说话 until you tap the right name. Three or more voices at the same moment are still mixed.
 
 ```mermaid
 flowchart TD
@@ -43,8 +43,8 @@ flowchart TD
   split --> match[CAM++ matches the voice]
   own --> match
   one --> match
-  match --> known{This voice is Grandpa?}
-  known -->|yes| lora[Personal Whisper writes the line]
+  match --> known{This person has a model?}
+  known -->|yes| lora[That Whisper model writes the line]
   known -->|no| qwen[Qwen3-ASR writes the line]
   lora --> locked[Locked line]
   qwen --> locked
@@ -55,7 +55,7 @@ Pausing holds the phone screen so you can read. Listening continues, and a brows
 
 This is not Apple's speech recognizer.
 
-A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone listens on one microphone. Sortformer separates the voices into tracks. A track stays unnamed until you tap a name. Once that track is Grandpa, his utterances are transcribed by the merged Whisper folder in Documents/`grandpa-lora`, if it is there. Everyone else stays on Qwen3-ASR. If the folder is absent, Grandpa stays on Qwen3-ASR too. There is no second-microphone switch.
+A personal model is optional, and it is not applied to Qwen3-ASR. The phone listens on one microphone. A voice stays unnamed until you give it a person. In **人**, add the people at the table. If a person has a merged Whisper folder, attach it there. Tap a line and choose that person. That voice is then recognized with their model. Everyone else stays on Qwen3-ASR. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice. The voiceprint from the tap is kept, so the next time this voice appears it can take the same name without another tap, when the match is clear.
 
 ## What runs where
 
@@ -64,7 +64,7 @@ A personal LoRA is optional, and it is not applied to Qwen3-ASR. The phone liste
 | iPhone with 8 GB | Listen at the table | `Qwen3-ASR-0.6B` 4-bit, Paraformer preview, Sortformer. |
 | iPhone with 12 GB | Listen at the table | `Qwen3-ASR-1.7B` 4-bit, Paraformer preview, Sortformer. |
 | Apple Silicon Mac, 16 GB+ | Listen and show captions | `Qwen3-ASR-1.7B` 8-bit, Paraformer preview, Sortformer. |
-| The track you tap as Grandpa | The hard-to-understand voice | Merged FP16 LoRA on Belle-Whisper, if Documents/`grandpa-lora` is present. Otherwise Qwen3-ASR. |
+| A person with their own model | The hard-to-understand voice | Merged FP16 LoRA on Belle-Whisper, from Documents/`loras/<name>`. Otherwise Qwen3-ASR. |
 | Apple TV, or a Mac / iPad that joined SharePlay | Display only | No model. |
 | Any browser on the Wi-Fi | Display only | No model. |
 
@@ -75,21 +75,21 @@ The phone mixes every channel of its microphone into one stream. Sortformer sepa
 ## Models, in the order a sentence uses them
 
 1. **Preview.** `Paraformer-large` (FunASR, batch, Mandarin). The app transcribes the utterance so far and shows the whole result as a dotted line. Finished characters are not taken from Paraformer.
-2. **Solid line.** `Qwen3-ASR` (Apache-2.0), when Silero VAD says the voice stopped, or when the utterance reaches eight seconds. On a Mac this is the 1.7B 8-bit MLX build, about 2.5 GB. It accepts a family-name prompt (`context="家庭成员: 爷爷、妈妈…"`). The app does not claim a fixed 1.1 s.
+2. **Solid line.** `Qwen3-ASR` (Apache-2.0), when Silero VAD says the voice stopped, or when the utterance reaches eight seconds. On a Mac this is the 1.7B 8-bit MLX build, about 2.5 GB. It accepts the names you added (`context="家庭成员: …"`). The app does not claim a fixed 1.1 s.
 3. **iPhone 8 GB.** `Qwen3-ASR-0.6B` 4-bit instead of 1.7B. A 12 GB iPhone uses 1.7B 4-bit.
-4. **Grandpa, after you tap his track.** A personal LoRA for unclear speech, on `BELLE-2/Belle-whisper-large-v3-turbo-zh`, not on Qwen3-ASR. Qwen3-ASR stays frozen for everyone else. The phone loads a merged MLX Whisper directory, not a raw PEFT adapter. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice.
+4. **A person with a model.** A personal LoRA for unclear speech, on `BELLE-2/Belle-whisper-large-v3-turbo-zh`, not on Qwen3-ASR. Qwen3-ASR stays the model for everyone without one. The phone loads a merged MLX Whisper directory, and only when that person speaks. A raw PEFT folder is not loaded. Overlapping speech stays on Qwen3-ASR.
 
 Do not ship 4-bit QLoRA for this. At 0.8B–1.7B it raised error rates and did not save meaningful memory versus a plain FP16 adapter of about 63 MB.
 
-## Train Grandpa's LoRA
+## Train a personal LoRA
 
-Record 15–30 minutes of him reading everyday sentences, at the same distance you will use at dinner. Three to five minutes already captures a large part of the gain; thirty minutes is the useful top of the curve.
+Record 15–30 minutes of that person reading everyday sentences, at the same distance you will use at dinner. Three to five minutes already captures a large part of the gain; thirty minutes is the useful top of the curve.
 
-Put clips and a manifest in `recordings/grandpa/` (this directory is gitignored):
+Put clips and a manifest in a directory of your own (this kind of directory is gitignored when it lives under `recordings/`):
 
 ```jsonl
 {"audio": "001.wav", "text": "今天的汤有点烫。"}
-{"audio": "002.wav", "text": "小明周末回来吃饭吗？"}
+{"audio": "002.wav", "text": "周末回来吃饭吗？"}
 ```
 
 At least 10 lines. Then:
@@ -97,8 +97,8 @@ At least 10 lines. Then:
 ```bash
 python3 scripts/train_grandpa_lora.py \
   --base-model BELLE-2/Belle-whisper-large-v3-turbo-zh \
-  --dataset-dir recordings/grandpa \
-  --output-dir models/grandpa-lora-fp16
+  --dataset-dir recordings/person \
+  --output-dir models/person-lora-fp16
 ```
 
 `--dry-run` prints the plan without training. The script forces:
@@ -110,13 +110,13 @@ python3 scripts/train_grandpa_lora.py \
 
 Training needs PyTorch, Transformers, PEFT, and a CUDA GPU. It trains in FP16. Metal cannot run that backward pass, so on a Mac the script exits and saves nothing. It trains the encoder only. The labels are Whisper's decoder prompt (start, Chinese, transcribe, no timestamps, then the text), not the bare sentence. It writes a PyTorch adapter and `metrics.json` with the held-out character error. It will not switch to QLoRA, and the phone will not load this folder.
 
-Ship the adapter only if the held-out error drops and everyone else's clean speech does not get worse by more than 1 point. Merge it into the Whisper base and export MLX weights (`config.json` and `.safetensors`) into the phone's Documents folder as `grandpa-lora`. After you tap a Sortformer track and name it Grandpa, that track's audio is transcribed with this model. A raw PEFT folder is not loaded onto Qwen3-ASR. Optional cleanup of finished lines can use a small local model such as `Qwen3-1.7B` with a few real substitutions. Do not rewrite the live tail.
+Ship the adapter only if the held-out error drops and everyone else's clean speech does not get worse by more than 1 point. Merge it into the Whisper base and export MLX weights (`config.json` and `.safetensors`) into the phone's Documents folder as `loras/<name>`. In the app, add that person, attach `<name>`, then tap their voice. A raw PEFT folder is not loaded onto Qwen3-ASR. An older folder at Documents/`grandpa-lora` still appears in the list, under that name. Do not rewrite the live tail.
 
 ## Screen
 
 Dark charcoal (`#141619`) is the default. Light warm paper is one tap away. Each person has a color. A line's solid text is Qwen3-ASR. The dotted text is Paraformer and can still change. Overlap is labeled 同时说话 when Sortformer has two slots at once. If someone scrolls up to reread, auto-scroll stops and **回到最新** appears. **暂停** holds the phone screen without stopping the microphone.
 
-Tap a name to answer “这句话是谁说的？”
+Tap a name to answer “这句话是谁说的？” **人** is where you add someone and attach their model. The model button on a row lists folders found in Documents/`loras`.
 
 ## Repository
 
