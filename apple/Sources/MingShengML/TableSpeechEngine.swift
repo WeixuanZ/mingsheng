@@ -171,6 +171,12 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         #endif
     }
 
+    public func setProfiles(_ profiles: [SpeakerProfile]) {
+        self.profiles = profiles
+        binder.replaceProfiles(profiles)
+        contextPrompt = "家庭成员: " + profiles.map(\.name).joined(separator: "、")
+    }
+
     public func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?) {
         progressLock.lock()
         progressHandler = handler
@@ -347,7 +353,30 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         guard !trimmed.isEmpty else { return }
         let update = stream.stabilizer.ingest(hypothesis: trimmed)
         let dotted = update.committed + update.tentative
+        guard Self.readablePreview(dotted) else { return }
         emit(stream: stream, committed: "", tentative: dotted, isFinal: false, started: started)
+    }
+
+    /// Early Paraformer guesses on a short chunk are often symbols. Keep those off the screen.
+    static func readablePreview(_ text: String) -> Bool {
+        let chars = Array(text.filter { !$0.isWhitespace })
+        guard chars.count >= 2 else { return false }
+        var han = 0
+        for char in chars {
+            let value = char.unicodeScalars.first?.value ?? 0
+            let isHan = (0x4E00...0x9FFF).contains(value)
+            if isHan {
+                han += 1
+                continue
+            }
+            if char.isPunctuation { continue }
+            return false
+        }
+        guard han >= 2 else { return false }
+        if let first = chars.first, chars.filter({ $0 == first }).count * 2 > chars.count, chars.count < 6 {
+            return false
+        }
+        return true
     }
 
     private func closeTurn(_ stream: Stream) async {

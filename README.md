@@ -25,7 +25,7 @@ Open 明声, allow the microphone, and speak Chinese. The first launch downloads
 
 The moving tail is **Paraformer**, rerun on the words so far. It is the batch model in FluidAudio, not a streaming model, so that tail is not a guaranteed 600 ms. When the voice stops, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
 
-**Sortformer** hears up to four voices and gives each a slot. It does not know who is 爷爷 or 妈妈. The slot is labeled 说话人 until you tap a name. That tap sticks to the slot, including the next line from the same slot. The name does not change in the middle of a line.
+**Sortformer** hears up to four voices and gives each a slot. A slot is labeled 说话人 until you tap a name. The names are not a fixed family: the list starts with a few people, and you can add or remove names on that sheet. The tap sticks to the slot, including the next line from the same slot. The name does not change in the middle of a line.
 
 Pausing holds the phone screen so you can read. Listening continues, and a browser or SharePlay screen keeps updating. Continue shows the lines that arrived while the screen was held.
 

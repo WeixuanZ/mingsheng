@@ -98,4 +98,8 @@ public final class MockDinnerReplayEngine: SpeechEngine, @unchecked Sendable {
         turnsById[turnId] = turn
         onEventHandler?(.captionUpsert(turn))
     }
+
+    public func setProfiles(_ profiles: [SpeakerProfile]) {
+        profilesById = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+    }
 }

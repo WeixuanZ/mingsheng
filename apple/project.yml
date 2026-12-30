@@ -47,6 +47,17 @@ targets:
         NSLocalNetworkUsageDescription: 打开浏览器大屏时，明声会在同一 Wi-Fi 上把字幕送给电脑、平板或电视的浏览器。
         NSBonjourServices:
           - _mingsheng._tcp
+        UILaunchScreen:
+          UIImageRespectsSafeAreaInsets: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     entitlements:
       path: Sources/MingShengApp/MingSheng.entitlements
       properties:

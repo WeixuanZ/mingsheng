@@ -59,7 +59,7 @@ public final class CaptionViewModel: ObservableObject {
         self.statusText = "等待共享"
         self.hintText = ""
         #else
-        self.fontSize = 48
+        self.fontSize = 36
         self.statusText = "下载中"
         self.hintText = ""
         #endif
@@ -98,6 +98,39 @@ public final class CaptionViewModel: ObservableObject {
                 }
             }
         }
+        if let saved = Self.loadSpeakers() {
+            speakers = saved
+        }
+    }
+
+    private static let speakersKey = "mingsheng.speakers"
+
+    private static func loadSpeakers() -> [SpeakerProfile]? {
+        guard let data = UserDefaults.standard.data(forKey: speakersKey),
+              let saved = try? JSONDecoder().decode([SpeakerProfile].self, from: data),
+              !saved.isEmpty else { return nil }
+        return saved
+    }
+
+    private func saveSpeakers() {
+        guard let data = try? JSONEncoder().encode(speakers) else { return }
+        UserDefaults.standard.set(data, forKey: Self.speakersKey)
+        engine.setProfiles(speakers)
+    }
+
+    public func addSpeaker(named raw: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let palette: [SpeakerColorKey] = [.spk1, .spk2, .spk3, .spk4, .spk5, .grandpa]
+        let id = "p-\(UUID().uuidString.prefix(8))"
+        speakers.append(SpeakerProfile(id: id, name: name, colorKey: palette[speakers.count % palette.count]))
+        saveSpeakers()
+    }
+
+    public func removeSpeaker(id: String) {
+        guard speakers.count > 1 else { return }
+        speakers.removeAll { $0.id == id }
+        saveSpeakers()
     }
 
     public func startSessionIfNeeded() {
@@ -349,7 +382,7 @@ public struct CaptionCanvasView: View {
                 Rectangle().fill(mute.opacity(0.22)).frame(height: 1)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 34) {
+                        VStack(alignment: .leading, spacing: 28) {
                             if vm.turns.isEmpty {
                                 emptyState
                             }
@@ -359,12 +392,13 @@ public struct CaptionCanvasView: View {
                                 }
                                 .id(turn.turnId)
                             }
-                            Color.clear.frame(height: 96).id("bottom-anchor")
+                            Color.clear.frame(height: 48).id("bottom-anchor")
                         }
                         .padding(.horizontal, 20)
-                        .padding(.vertical, verticalSizeClass == .compact ? 8 : 20)
+                        .padding(.vertical, 16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .simultaneousGesture(DragGesture(minimumDistance: 24).onChanged { _ in
                         if !vm.turns.isEmpty { vm.isAutoScrollPaused = true }
                     })
@@ -376,6 +410,7 @@ public struct CaptionCanvasView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             if vm.isAutoScrollPaused, !vm.turns.isEmpty {
                 Button {
                     vm.isAutoScrollPaused = false
@@ -392,15 +427,32 @@ public struct CaptionCanvasView: View {
                 .padding(.bottom, 28)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surface.ignoresSafeArea())
         .onAppear { vm.startSessionIfNeeded() }
         .sheet(item: $vm.reassigningTurn) { turn in
-            reassignSheet(turn)
+            speakerSheet(turn)
+                #if os(iOS) || os(macOS)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(surface)
+                #endif
         }
         .sheet(isPresented: $vm.showBigScreen) {
             bigScreenSheet
+                #if os(iOS) || os(macOS)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(surface)
+                #endif
         }
         .sheet(isPresented: $vm.showModels) {
             modelSheet
+                #if os(iOS) || os(macOS)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(surface)
+                #endif
         }
         .confirmationDialog(
             "删除后需重新下载。",
@@ -455,6 +507,7 @@ public struct CaptionCanvasView: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(ink)
                 .lineLimit(1)
+                .layoutPriority(1)
             Spacer(minLength: 4)
             icon("textformat.size.smaller", label: "减小字号", action: vm.decreaseFont)
             icon("textformat.size.larger", label: "增大字号", action: vm.increaseFont)
@@ -492,36 +545,8 @@ public struct CaptionCanvasView: View {
         .accessibilityLabel(label)
     }
 
-    private func reassignSheet(_ turn: CaptionTurn) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("这句话是谁说的？")
-                .font(.system(size: 28, weight: .bold))
-                .foregroundStyle(ink)
-            Text(turn.committedText + turn.tentativeText)
-                .font(.system(size: 18))
-                .foregroundStyle(mute)
-                .lineLimit(3)
-            ForEach(vm.speakers) { speaker in
-                Button {
-                    vm.reassign(turnId: turn.turnId, to: speaker.id)
-                } label: {
-                    HStack(spacing: 12) {
-                        Circle().fill(Color(hex: vm.isDarkMode ? speaker.colorKey.darkModeHex : speaker.colorKey.lightModeHex)).frame(width: 14, height: 14)
-                        Text(speaker.name).font(.system(size: 22, weight: .semibold))
-                        Spacer()
-                    }
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 4)
-                }
-                .buttonStyle(.plain)
-            }
-            Button("取消") { vm.reassigningTurn = nil }
-                .font(.system(size: 18, weight: .semibold))
-                .padding(.top, 4)
-        }
-        .padding(28)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(surface)
+    private func speakerSheet(_ turn: CaptionTurn) -> some View {
+        SpeakerSheet(vm: vm, turn: turn, ink: ink, mute: mute, surface: surface)
     }
 
     private var bigScreenSheet: some View {
@@ -550,6 +575,7 @@ public struct CaptionCanvasView: View {
                     }
                 }
                 .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
 
@@ -565,6 +591,7 @@ public struct CaptionCanvasView: View {
                             .font(.system(size: 22, weight: .semibold, design: .monospaced))
                             .foregroundStyle(ink)
                             .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     if let browserError = vm.browserError {
                         Text(browserError).foregroundStyle(Color(hex: "#9E3600"))
@@ -575,17 +602,20 @@ public struct CaptionCanvasView: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(vm.isDarkMode ? Color(hex: "#1E2228") : Color.white)
                 .clipShape(RoundedRectangle(cornerRadius: 16))
                 #endif
 
                 Button("完成") { vm.showBigScreen = false }
                     .font(.system(size: 18, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 0, alignment: .topLeading)
         }
-        .background(surface)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surface.ignoresSafeArea())
     }
 
     private var modelSheet: some View {
@@ -626,11 +656,13 @@ public struct CaptionCanvasView: View {
                     .buttonStyle(.borderedProminent)
                 Button("完成") { vm.showModels = false }
                     .font(.system(size: 18, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(24)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(surface)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surface.ignoresSafeArea())
         .onAppear { vm.refreshModels() }
     }
 
@@ -640,6 +672,73 @@ public struct CaptionCanvasView: View {
         let mb = Double(bytes) / 1_048_576
         if mb >= 1024 { return String(format: "%.1f GB", mb / 1024) }
         return String(format: "%.0f MB", mb)
+    }
+}
+
+private struct SpeakerSheet: View {
+    @ObservedObject var vm: CaptionViewModel
+    let turn: CaptionTurn
+    let ink: Color
+    let mute: Color
+    let surface: Color
+    @State private var draft = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("这句话是谁说的？")
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(ink)
+                Text(turn.committedText + turn.tentativeText)
+                    .font(.system(size: 18))
+                    .foregroundStyle(mute)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ForEach(vm.speakers) { speaker in
+                    HStack(spacing: 12) {
+                        Button {
+                            vm.reassign(turnId: turn.turnId, to: speaker.id)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Circle()
+                                    .fill(Color(hex: vm.isDarkMode ? speaker.colorKey.darkModeHex : speaker.colorKey.lightModeHex))
+                                    .frame(width: 14, height: 14)
+                                Text(speaker.name)
+                                    .font(.system(size: 22, weight: .semibold))
+                                    .foregroundStyle(ink)
+                                Spacer(minLength: 0)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        if vm.speakers.count > 1 {
+                            Button("删除") { vm.removeSpeaker(id: speaker.id) }
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color(hex: "#9E3600"))
+                                .buttonStyle(.plain)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack(spacing: 12) {
+                    TextField("名字", text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 18))
+                    Button("添加") {
+                        vm.addSpeaker(named: draft)
+                        draft = ""
+                    }
+                    .font(.system(size: 18, weight: .semibold))
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button("取消") { vm.reassigningTurn = nil }
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(surface.ignoresSafeArea())
     }
 }
 
@@ -676,7 +775,6 @@ public struct TurnRowView: View {
                 +
                 Text(turn.tentativeText)
                     .foregroundStyle(tentativeColor)
-                    .underline(true, pattern: .dot, color: tentativeColor)
             )
             .font(.system(size: fontSize))
             .lineSpacing(8)

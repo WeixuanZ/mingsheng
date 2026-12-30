@@ -81,6 +81,13 @@ public final class AnchorSlotBinder: @unchecked Sendable {
         trackBindings[trackId]
     }
 
+    /// Replace the people without dropping a track binding that still points at one of them.
+    public func replaceProfiles(_ profiles: [SpeakerProfile]) {
+        let next = Dictionary(uniqueKeysWithValues: profiles.map { ($0.id, $0) })
+        trackBindings = trackBindings.filter { next[$0.value] != nil }
+        self.profiles = next
+    }
+
     /// Manual 1-tap caregiver reassignment binds this diarizer track immediately.
     public func overrideBinding(trackId: Int, speakerId: String) {
         if profiles[speakerId] != nil {
