@@ -460,34 +460,61 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         let speakers = coverage.filter { $0.value >= 1_600 }.map(\.key).sorted()
         if speakers.count <= 1 {
             let speaker = speakers.first ?? coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
-            let names = Set(hit.map(\.speaker)).subtracting([speaker]).sorted().map { name(for: $0) }
-            return [Piece(speaker: speaker, audio: audio, overlap: !names.isEmpty, names: names)]
+            return [Piece(speaker: speaker, audio: audio, overlap: false, names: [])]
+        }
+        var exclusive: [Int: [Float]] = [:]
+        var overlapAudio: [Float] = []
+        var overlapSpeakers = Set<Int>()
+        var gap: [Float] = []
+        var lastSpeaker: Int?
+        let points = changePoints(hit, origin: origin, end: end)
+        for index in 0..<(points.count - 1) {
+            let lower = points[index]
+            let upper = points[index + 1]
+            guard upper > lower else { continue }
+            let slice = Array(audio[(lower - origin)..<(upper - origin)])
+            let active = Set(hit.filter { $0.start < upper && $0.end > lower }.map(\.speaker))
+            if active.count == 1, let speaker = active.first {
+                if lastSpeaker == speaker {
+                    exclusive[speaker, default: []].append(contentsOf: gap)
+                }
+                gap.removeAll(keepingCapacity: true)
+                exclusive[speaker, default: []].append(contentsOf: slice)
+                lastSpeaker = speaker
+            } else if active.count > 1 {
+                gap.removeAll(keepingCapacity: true)
+                lastSpeaker = nil
+                overlapAudio.append(contentsOf: slice)
+                overlapSpeakers.formUnion(active)
+            } else if gap.count < 6_400 {
+                gap.append(contentsOf: slice)
+            }
         }
         var result: [Piece] = []
-        for speaker in speakers {
-            var piece: [Float] = []
-            let mine = hit.filter { $0.speaker == speaker }.sorted { $0.start < $1.start }
-            var cursor = origin
-            for span in mine {
-                let lower = max(span.start, cursor)
-                let upper = min(span.end, end)
-                guard upper > lower else { continue }
-                piece.append(contentsOf: audio[(lower - origin)..<(upper - origin)])
-                cursor = upper
-            }
-            guard piece.count > 1_600 else { continue }
-            let names = speakers.filter { $0 != speaker }.map { name(for: $0) }
-            let overlap = hit.contains { other in
-                other.speaker != speaker && other.end > origin && other.start < end
-                    && mine.contains { $0.end > other.start && other.end > $0.start }
-            }
-            result.append(Piece(speaker: speaker, audio: piece, overlap: overlap, names: overlap ? names : []))
+        for speaker in exclusive.keys.sorted() {
+            guard let piece = exclusive[speaker], piece.count > 1_600 else { continue }
+            result.append(Piece(speaker: speaker, audio: piece, overlap: false, names: []))
+        }
+        if overlapAudio.count > 1_600 {
+            let names = overlapSpeakers.sorted().map { name(for: $0) }
+            let speaker = overlapSpeakers.sorted().first ?? speakers[0]
+            result.append(Piece(speaker: speaker, audio: overlapAudio, overlap: true, names: names))
         }
         if result.isEmpty {
             let speaker = coverage.max(by: { $0.value < $1.value })?.key ?? mix.track
-            return [Piece(speaker: speaker, audio: audio, overlap: false, names: [])]
+            let names = speakers.map { name(for: $0) }
+            return [Piece(speaker: speaker, audio: audio, overlap: true, names: names)]
         }
         return result
+    }
+
+    private func changePoints(_ hit: [SpeechSpan], origin: Int, end: Int) -> [Int] {
+        var points: Set<Int> = [origin, end]
+        for span in hit {
+            points.insert(min(max(span.start, origin), end))
+            points.insert(min(max(span.end, origin), end))
+        }
+        return points.sorted()
     }
 
     private func lockText(_ audio: [Float], speakerId: String?) -> String {
