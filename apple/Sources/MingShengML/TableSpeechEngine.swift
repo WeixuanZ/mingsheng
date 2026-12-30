@@ -76,6 +76,8 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
     private var pendingIn: [Float] = []
     private var mix = Stream()
     private var noiseFloor: Float = 0.01
+    private var highpassIn: Float = 0
+    private var highpassOut: Float = 0
     private var sortformerHeld = 0
     private var catchUpUntil = 0
     private var nextSample = 0
@@ -143,6 +145,7 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         try? session.setPreferredSampleRate(48_000)
         try? session.setPreferredIOBufferDuration(0.02)
         try session.setActive(true)
+        Self.hearTheWholeTable(session)
         #endif
 
         do {
@@ -308,13 +311,41 @@ public final class TableSpeechEngine: SpeechEngine, @unchecked Sendable {
         }
     }
 
+    /// A beam aimed at one side of the phone drops the person opposite. Hear every direction.
+    private static func hearTheWholeTable(_ session: AVAudioSession) {
+        guard let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else { return }
+        try? session.setPreferredInput(mic)
+        guard let source = mic.selectedDataSource ?? mic.dataSources?.first,
+              source.supportedPolarPatterns?.contains(.omnidirectional) == true else { return }
+        try? source.setPreferredPolarPattern(.omnidirectional)
+    }
+
+    /// Table rumble is not speech. Voices sit above 80 Hz.
+    private func highpass(_ samples: [Float]) -> [Float] {
+        let alpha: Float = 0.9690537
+        var previousIn = highpassIn
+        var previousOut = highpassOut
+        var heard = [Float]()
+        heard.reserveCapacity(samples.count)
+        for sample in samples {
+            let filtered = alpha * (previousOut + sample - previousIn)
+            previousIn = sample
+            previousOut = filtered
+            heard.append(filtered)
+        }
+        highpassIn = previousIn
+        highpassOut = previousOut
+        return heard
+    }
+
     /// Room tone does not open a line. A voice louder than the room does.
     private func ingest(_ samples: [Float]) async {
-        observeLevel(samples)
-        let active = mix.speaking || Self.isForeground(samples, floor: noiseFloor) || nextSample < catchUpUntil
-        guard !samples.isEmpty else { return }
-        noteSpeakers(samples, run: active)
-        await feed(mix, samples: samples)
+        let heard = highpass(samples)
+        observeLevel(heard)
+        let active = mix.speaking || Self.isForeground(heard, floor: noiseFloor) || nextSample < catchUpUntil
+        guard !heard.isEmpty else { return }
+        noteSpeakers(heard, run: active)
+        await feed(mix, samples: heard)
     }
 
     private func observeLevel(_ samples: [Float]) {
