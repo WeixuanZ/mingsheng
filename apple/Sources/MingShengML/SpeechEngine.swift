@@ -70,8 +70,8 @@ public protocol SpeechEngine: AnyObject, Sendable {
     func setFetchProgress(_ handler: (@Sendable (ModelFetchUpdate) -> Void)?)
 }
 
-/// 16 kHz capture. Every channel of the microphone is mixed into one stream.
-/// Voice-processing AEC is enabled before the tap is installed.
+/// 16 kHz capture supporting stereo L/R spatial side-channel when the hardware provides >= 2 channels,
+/// with automatic mono fallback.
 public final class MicrophoneCapture: @unchecked Sendable {
 #if os(tvOS)
     public init() {}
@@ -79,6 +79,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
         enableVoiceProcessingAEC: Bool = true,
         onPCM: @escaping @Sendable (_ samples: [Float]) -> Void
     ) throws {}
+    @discardableResult
+    public func startStereo(
+        enableVoiceProcessingAEC: Bool = false,
+        onAudio: @escaping @Sendable (_ mono: [Float], _ left: [Float], _ right: [Float]) -> Void
+    ) throws -> Bool {
+        false
+    }
     public func stop() {}
 #else
     private let engine = AVAudioEngine()
@@ -90,7 +97,19 @@ public final class MicrophoneCapture: @unchecked Sendable {
         enableVoiceProcessingAEC: Bool = true,
         onPCM: @escaping @Sendable (_ samples: [Float]) -> Void
     ) throws {
-        guard !isRunning else { return }
+        _ = try startStereo(enableVoiceProcessingAEC: enableVoiceProcessingAEC) { mono, _, _ in
+            onPCM(mono)
+        }
+    }
+
+    /// Starts 16 kHz capture. Returns `true` if a live 2-channel stereo signal is active (populating `left`/`right`),
+    /// or `false` if running in mono mode (`left` and `right` are empty).
+    @discardableResult
+    public func startStereo(
+        enableVoiceProcessingAEC: Bool = false,
+        onAudio: @escaping @Sendable (_ mono: [Float], _ left: [Float], _ right: [Float]) -> Void
+    ) throws -> Bool {
+        guard !isRunning else { return false }
         let inputNode = engine.inputNode
 
         if enableVoiceProcessingAEC {
@@ -101,10 +120,13 @@ public final class MicrophoneCapture: @unchecked Sendable {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw NSError(domain: "MingShengAudio", code: 2, userInfo: [NSLocalizedDescriptionKey: "麦克风不可用"])
         }
+
+        let captureStereo = inputFormat.channelCount >= 2
+        let targetChannels: AVAudioChannelCount = captureStereo ? 2 : 1
         guard let targetFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: 16_000,
-            channels: 1,
+            channels: targetChannels,
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
             throw NSError(domain: "MingShengAudio", code: 1, userInfo: [NSLocalizedDescriptionKey: "麦克风不可用"])
@@ -127,12 +149,27 @@ public final class MicrophoneCapture: @unchecked Sendable {
             guard error == nil, let floatData = outBuffer.floatChannelData else { return }
             let count = Int(outBuffer.frameLength)
             guard count > 0 else { return }
-            onPCM(Array(UnsafeBufferPointer(start: floatData[0], count: count)))
+
+            if captureStereo, outBuffer.format.channelCount >= 2 {
+                let leftPtr = floatData[0]
+                let rightPtr = floatData[1]
+                let left = Array(UnsafeBufferPointer(start: leftPtr, count: count))
+                let right = Array(UnsafeBufferPointer(start: rightPtr, count: count))
+                var mono = [Float](repeating: 0, count: count)
+                for i in 0..<count {
+                    mono[i] = 0.5 * (leftPtr[i] + rightPtr[i])
+                }
+                onAudio(mono, left, right)
+            } else {
+                let mono = Array(UnsafeBufferPointer(start: floatData[0], count: count))
+                onAudio(mono, [], [])
+            }
         }
 
         engine.prepare()
         try engine.start()
         isRunning = true
+        return captureStereo
     }
 
     public func stop() {

@@ -387,6 +387,9 @@ public final class CaptionViewModel: ObservableObject {
             return
         } else {
             turns.append(turn)
+            if turns.count > 300 {
+                turns.removeFirst(turns.count - 300)
+            }
             if turn.isFinal { retire(turn.turnId) }
         }
     }
@@ -449,7 +452,7 @@ public struct CaptionCanvasView: View {
                 Rectangle().fill(mute.opacity(0.22)).frame(height: 1)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 28) {
+                        LazyVStack(alignment: .leading, spacing: 28) {
                             if vm.turns.isEmpty {
                                 emptyState
                             }
@@ -582,6 +585,7 @@ public struct CaptionCanvasView: View {
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(ink)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .layoutPriority(1)
             Spacer(minLength: 4)
             HStack(spacing: 0) {

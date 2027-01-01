@@ -38,8 +38,10 @@ public struct LocalAgreementStabilizer: Sendable {
         let tentative: String
         if trimmed.hasPrefix(committedPrefix) {
             tentative = String(trimmed.dropFirst(committedPrefix.count))
+        } else if trimmed.count > committedPrefix.count {
+            // Keep committed text locked, but still display newly spoken tail if an earlier char was revised.
+            tentative = String(trimmed.dropFirst(committedPrefix.count))
         } else {
-            // If a late ASR hypothesis diverges slightly before the locked boundary, keep locked text intact.
             tentative = ""
         }
 

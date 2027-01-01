@@ -1,59 +1,107 @@
 #if os(iOS) || os(macOS)
 @preconcurrency import CoreML
 import Foundation
+import MingShengCore
 
-/// MossFormer2 splits two overlapping voices. One function is loaded at a time, for 3 to 8 seconds.
+/// MossFormer2 splits two overlapping voices on ANE.
+/// Never blocks real-time transcription while downloading/compiling, pre-warms `s4`,
+/// caches up to 2 quantized duration functions (`s4`, `s6`, `s8`), rejects single-speaker
+/// bleed and duplicated tracks, and applies active-frame peak-safe normalization.
 actor OverlapSeparator {
     private var compiled: URL?
-    private var loaded: (seconds: Int, model: MLModel)?
+    private var loadedModels: [Int: MLModel] = [:]
+    private var loadOrder: [Int] = []
     private var preparing: Task<URL?, Never>?
 
-    func prepare(progress: @escaping @Sendable (Double?, String) -> Void) async {
-        _ = await package(progress: progress)
+    var isReady: Bool {
+        compiled != nil
     }
 
-    /// Two tracks, cut back to `samples.count`. Nil when the model cannot run.
+    func prepare(progress: @escaping @Sendable (Double?, String) -> Void) async {
+        guard let url = await package(progress: progress) else { return }
+        // Pre-warm the 4-second function in the background so the first real overlap has zero load stall.
+        _ = model(compiled: url, seconds: 4)
+    }
+
+    /// Two separated tracks trimmed back to `samples.count`.
+    /// Returns `nil` immediately if not compiled, failed, or if the output is single-speaker bleed/duplication.
     func separate(_ samples: [Float]) async -> [[Float]]? {
         guard #available(iOS 18.0, macOS 15.0, *) else { return nil }
+        // Never stall the live captioning pipeline waiting for background download/compilation.
+        guard let compiled else { return nil }
         guard samples.count >= 1_600 else { return nil }
+
         let original = samples.count
-        let seconds = min(8, max(3, Int((Double(original) / 16_000).rounded(.up))))
+        // Quantize to 3 buckets (4s, 6s, 8s) with a 2-model LRU cache for fast ANE inference without thrashing.
+        let seconds: Int
+        if original <= 4 * 16_000 {
+            seconds = 4
+        } else if original <= 6 * 16_000 {
+            seconds = 6
+        } else {
+            seconds = 8
+        }
         let length = seconds * 16_000
-        guard let model = await model(seconds: seconds) else { return nil }
+
+        guard let model = model(compiled: compiled, seconds: seconds) else { return nil }
+
         var padded = samples
         if padded.count < length {
             padded.append(contentsOf: [Float](repeating: 0, count: length - padded.count))
         } else if padded.count > length {
             padded = Array(padded.prefix(length))
         }
-        let target = Self.rms(Array(padded.prefix(original)))
+
+        let inputActive = AudioMath.activeRMS(Array(padded.prefix(original)))
+        guard inputActive > 1e-4 else { return nil }
+
         guard let array = try? MLMultiArray(shape: [1, length as NSNumber], dataType: .float32) else { return nil }
         let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
         for index in 0..<length {
             pointer[index] = padded[index]
         }
-        let features = try? MLDictionaryFeatureProvider(dictionary: ["wave": MLFeatureValue(multiArray: array)])
-        guard let features,
+
+        guard let features = try? MLDictionaryFeatureProvider(dictionary: ["wave": MLFeatureValue(multiArray: array)]),
               let output = try? await model.prediction(from: features),
               let tracks = output.featureValue(for: "tracks")?.multiArrayValue else { return nil }
+
         let pair = Self.read(tracks, count: original)
         guard pair.count == 2 else { return nil }
-        return pair.map { Self.matchRMS($0, to: target) }
+
+        // Gate 1 (Energy ratio): reject single-speaker bleed (>15 dB quieter track).
+        let rms0 = AudioMath.activeRMS(pair[0])
+        let rms1 = AudioMath.activeRMS(pair[1])
+        let louder = max(rms0, rms1)
+        let quieter = min(rms0, rms1)
+        guard louder > 1e-4, quieter / louder >= 0.18 else { return nil }
+
+        // Gate 2 (Waveform correlation): reject phase-aligned single-speaker duplication across both tracks.
+        guard AudioMath.waveformCosine(pair[0], pair[1]) < 0.75 else { return nil }
+
+        let target = max(0.065, min(0.11, inputActive))
+        return pair.map {
+            AudioMath.peakSafeLevel($0, targetRMS: target, maxGain: 3.5, useActiveRMS: true)
+        }
     }
 
-    private func model(seconds: Int) async -> MLModel? {
-        if let loaded, loaded.seconds == seconds { return loaded.model }
-        guard let compiled = await package(progress: { _, _ in }) else { return nil }
+    private func model(compiled: URL, seconds: Int) -> MLModel? {
+        if let cached = loadedModels[seconds] {
+            loadOrder.removeAll { $0 == seconds }
+            loadOrder.append(seconds)
+            return cached
+        }
+        guard #available(iOS 18.0, macOS 15.0, *) else { return nil }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndNeuralEngine
-        if #available(iOS 18.0, macOS 15.0, *) {
-            configuration.functionName = "s\(seconds)"
-        } else {
-            return nil
+        configuration.functionName = "s\(seconds)"
+        guard let loaded = try? MLModel(contentsOf: compiled, configuration: configuration) else { return nil }
+        if loadOrder.count >= 2 {
+            let evicted = loadOrder.removeFirst()
+            loadedModels.removeValue(forKey: evicted)
         }
-        guard let model = try? MLModel(contentsOf: compiled, configuration: configuration) else { return nil }
-        loaded = (seconds, model)
-        return model
+        loadedModels[seconds] = loaded
+        loadOrder.append(seconds)
+        return loaded
     }
 
     private func package(progress: @escaping @Sendable (Double?, String) -> Void) async -> URL? {
@@ -63,13 +111,13 @@ actor OverlapSeparator {
         }
         let task = Task { () -> URL? in
             guard let source = try? await ModelMirror.ensureMossPackage(progress: progress) else { return nil }
-            progress(nil, "准备中")
-            guard let built = try? await MLModel.compileModel(at: source) else { return nil }
             let kept = source.deletingLastPathComponent().appendingPathComponent("MossFormer2.mlmodelc")
             let files = FileManager.default
             if files.fileExists(atPath: kept.path) {
-                try? files.removeItem(at: kept)
+                return kept
             }
+            progress(nil, "准备中")
+            guard let built = try? await MLModel.compileModel(at: source) else { return nil }
             try? files.moveItem(at: built, to: kept)
             return files.fileExists(atPath: kept.path) ? kept : built
         }
@@ -101,19 +149,6 @@ actor OverlapSeparator {
             return samples
         }
         return [track(0), track(1)]
-    }
-
-    private static func rms(_ samples: [Float]) -> Float {
-        guard !samples.isEmpty else { return 0 }
-        let energy = samples.reduce(Float(0)) { $0 + $1 * $1 }
-        return sqrt(energy / Float(samples.count))
-    }
-
-    private static func matchRMS(_ samples: [Float], to target: Float) -> [Float] {
-        let current = rms(samples)
-        guard current > 1e-5, target > 1e-5 else { return samples }
-        let gain = target / current
-        return samples.map { $0 * gain }
     }
 }
 #endif

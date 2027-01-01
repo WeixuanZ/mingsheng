@@ -6,6 +6,12 @@
 
 The app is SwiftUI. It runs on **iPhone**, **iPad**, and **Apple Silicon Mac**. An **Apple TV** can join as a large screen.
 
+<p align="center">
+  <img src="assets/mockup-iphone-dark.png" alt="MingSheng on iPhone — dark mode live captions with dotted preview tail" width="320" />
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/mockup-iphone-light.png" alt="MingSheng on iPhone — warm-paper light mode with one-tap speaker reassignment" width="320" />
+</p>
+
 ## Two ways to use a bigger screen
 
 The phone at the table does the listening. A larger screen should show the same words, set in a size you can read from across the room — not a shrunk copy of the phone.
@@ -15,6 +21,10 @@ The phone at the table does the listening. A larger screen should show the same 
 | **SharePlay** | On the iPhone, tap **大屏 → 开始共享**. FaceTime invites an Apple TV, iPad, or Mac that also has 明声. | The native 明声 canvas. Type is laid out for that screen. |
 | **Browser** | On the iPhone, tap **大屏 → 打开浏览器大屏**, then open the address on any phone, computer, or TV browser on the same Wi-Fi. | [`web-display/`](web-display/) — no install. |
 
+<p align="center">
+  <img src="assets/mockup-web-display.png" alt="MingSheng companion browser large screen on desktop or TV" width="760" />
+</p>
+
 SharePlay uses `GroupActivities` (`com.apple.developer.group-session`). The system sheet is the people picker; caption lines travel with `GroupSessionMessenger`. A late joiner asks for a snapshot, so the television is not blank.
 
 The browser path serves `web-display/` and a WebSocket at `/ws` from the phone. Port `8765` remains available for a native socket.
@@ -23,33 +33,39 @@ The browser path serves `web-display/` and a WebSocket at `/ws` from the phone. 
 
 Open 明声, allow the microphone, and speak Chinese. The first launch downloads the models from Hugging Face. If that host does not answer, rate-limits the phone, or a file fails, the same files are fetched from [hf-mirror.com](https://hf-mirror.com). The screen shows which model is downloading and how far it has got. **模型** lists what is already on the phone and can delete one so it can be fetched again. Nothing is uploaded. After the weights are on the device, listening works offline. A file that already arrived is not downloaded again. If both hosts fail, the screen says so in Chinese and stays quiet. It does not play a substitute.
 
-The moving tail is **Paraformer**, rerun on the words so far. It is the batch model in FluidAudio, not a streaming model, so that tail is not a guaranteed 600 ms. When the voice stops, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
+The moving tail is **Paraformer**, rerun on the utterance so far, up to 8 seconds. It is the batch model in FluidAudio. A turn that runs longer than that keeps the words already on the line until the solid line replaces them. When a turn finishes, **Qwen3-ASR** replaces the tail with the solid line: 1.7B 8-bit on a Mac, 1.7B 4-bit on a 12 GB iPhone, 0.6B 4-bit on an 8 GB iPhone. `latency_ms` is how long that call took. The screen does not display it as a promise.
 
-A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills that line in gray with a dotted underline, including after the person pauses. Qwen3-ASR replaces it when the solid line is ready. If the phone falls behind, the status says 处理中 and how many seconds it is behind. Listening does not wait for the locked line.
+A line appears as soon as someone starts speaking. The spinner on that line means the words are not locked yet. Paraformer fills that line in gray with a dotted underline while the person is still talking. Finished turns are handed to a bounded 4-job FIFO worker that runs **Qwen3-ASR** on a dedicated serial MLX GPU queue, so listening and previews never lock up waiting for the GPU. If the phone falls behind, the status says 处理中 and how many seconds it is behind; older queued turns are dropped only if the 4-job cap fills.
 
-The phone learns how loud the room is while nobody close is speaking. Steady noise and a distant voice do not open a line. A voice at the table does, including a quiet one, because it sits above the room. The microphone is left raw, and the built-in mic is set to hear every direction so the person opposite is not dropped. Rumble under 80 Hz is removed. That is table noise, not a voice. There is no separate denoiser. The one in this stack needs a loudspeaker reference, and feeding it silence made speech worse and slower. MossFormer2 is the separation model, and it runs only when two voices overlap for about a second. Sortformer uses its balanced setting. A locked line waits a moment only when that voice has not been labeled yet. The voice print is the loudest two seconds of the sentence, so a pause does not change who it is. The live preview steps aside only while its own model is busy. It does not wait for the locked line, because that line uses the GPU and the preview uses the Neural Engine. If the locked line comes back with nothing worth reading, the live words stay. A second voice becomes its own line only after about half a second. A shorter sound stays inside the sentence. Three or more voices at the same moment stay mixed. An unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
+To keep sentences from getting chopped off at either end, the engine buffers **512 ms of pre-roll** before Silero VAD speech onset, waits **768 ms of silence** before closing a turn, and appends **256 ms of trailing audio**. Uninterrupted monologues split cleanly at the quietest pause after **8 seconds**, or at the lowest-energy valley near **12 seconds** with overlapping carry-over into the next turn so mid-word cuts do not happen.
+
+The phone learns how loud the room is while nobody close is speaking. Steady noise and a distant voice do not open a line. A voice at the table does, including a quiet one, because it sits above the room. Rumble under 80 Hz is removed. There is no separate denoiser. The one in this stack needs a loudspeaker reference, and feeding it silence made speech worse and slower.
+
+When two voices talk over each other for **0.5 seconds or more**, **MossFormer2** splits the audio into two tracks (`s4` is pre-warmed on disk with a 2-slot LRU over `{s4, s6, s8}`). Active-RMS energy-ratio and waveform-cosine bleed gates drop phantom echo tracks before transcription. Each surviving track is matched to a speaker by fusing its **CAM++** voiceprint with its stereo spatial direction (when stereo capture is active) via optimal 2×2 assignment, stitched with 10 ms crossfades, and emitted in chronological order. The same voice is not written twice when one long sentence is split. A different person is not dropped for sounding similar. A second voice shorter than half a second stays inside the sentence, and short replies can still be attributed using spatial seating cues. Three or more voices at the same moment stay mixed, and an unsure match stays marked 同时说话. A voice as loud as the table, such as a television in the same room, is still a voice.
 
 ```mermaid
 flowchart TD
-  mic[Microphone] --> low[Drop rumble under 80 Hz]
-  low --> vad[Silero VAD]
+  mic[Stereo or mono mic] --> splitCh[0.5 L+R mono stream + L/R spatial side-channel]
+  splitCh --> low[Drop rumble under 80 Hz + 512 ms pre-roll]
+  low --> vad[Silero VAD + 768 ms pause / 12 s valley split]
   vad --> floor{Louder than the room?}
   floor -->|no| idle[No line]
-  floor -->|yes| preview[Paraformer writes the live line]
-  floor -->|yes| slots[Sortformer marks who is speaking]
-  slots --> keep{Second voice lasts at least half a second?}
-  keep -->|no| one[Keep the whole sentence]
-  keep -->|yes| over{They overlap for about a second?}
-  over -->|yes| split[MossFormer2 splits the two voices]
+  floor -->|yes| preview[Paraformer on the utterance, up to 8 s]
+  floor -->|yes| slots[Sortformer v2.1 diarization]
+  slots --> keep{Second voice >= 0.5 s?}
+  keep -->|no| one[Keep full utterance + spatial seat cue]
+  keep -->|yes| over{Overlap >= 0.5 s and spatially distinct?}
+  over -->|yes| split[MossFormer2 split + bleed & cosine gates]
   over -->|no| own[Each voice keeps their own stretch]
-  split --> match[CAM++ matches the voice]
+  split --> match[CAM++ voiceprint + stereo trackPan 2x2 assignment]
   own --> match
   one --> match
-  match --> known{This person has a model?}
-  known -->|yes| lora[That Whisper model writes the line]
+  match --> queue[Bounded 4-job FIFO worker -> serial MLX GPU queue]
+  queue --> known{This person has a model?}
+  known -->|yes| lora[Personal Whisper LoRA writes the line]
   known -->|no| qwen[Qwen3-ASR writes the line]
-  lora --> locked[Locked line]
-  qwen --> locked
+  lora --> guard[Chronological stitch + duplicate guard -> Locked line]
+  qwen --> guard
   preview --> live[Live line, still spinning]
 ```
 
@@ -57,7 +73,7 @@ Pausing holds the phone screen so you can read. Listening continues, and a brows
 
 This is not Apple's speech recognizer.
 
-A personal model is optional, and it is not applied to Qwen3-ASR. The phone listens on one microphone. A voice stays unnamed until you give it a person. In **人**, add the people at the table. If a person has a merged Whisper folder, attach it there. Tap a line and choose that person. That voice is then recognized with their model. Everyone else stays on Qwen3-ASR. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice. The voiceprint from the tap is kept, so the next time this voice appears it can take the same name without another tap, when the match is clear.
+A personal model is optional, and it is not applied to Qwen3-ASR. A voice stays unnamed until you give it a person. In **人**, add the people at the table. If a person has a merged Whisper folder, attach it there. Tap a line and choose that person. That voice is then recognized with their model. Everyone else stays on Qwen3-ASR. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice. The voiceprint from the tap is kept, so the next time this voice appears it can take the same name without another tap, when the match is clear.
 
 ## What runs where
 
@@ -72,7 +88,7 @@ A personal model is optional, and it is not applied to Qwen3-ASR. The phone list
 
 Diarization is FluidAudio Sortformer on the Neural Engine, after Silero VAD. CAM++ compares a stretch with the voices already heard, so a slot number can change without changing the name. A name you tap is remembered for that voice.
 
-The phone mixes every channel of its microphone into one stream. Sortformer separates speakers on that stream. It does not use a second microphone.
+On iPhones that expose stereo built-in microphones (`AVAudioSession.PolarPattern.stereo` locked to portrait orientation), the app captures two channels: it sums `0.5 × (L + R)` into the mono stream for VAD and ASR while using the L/R differential (inter-channel level difference, ±8-sample parabolic inter-aural time delay, and coherence) as a **spatial side-channel**. That spatial cue helps reject false overlap triggers, anchor short replies, and match MossFormer2 tracks to seated speakers alongside CAM++. Devices without stereo capture (or Macs using a single-channel input) fall back automatically to omnidirectional mono.
 
 ## Models
 
@@ -80,15 +96,15 @@ Only one Qwen3-ASR build is downloaded. An 8 GB iPhone, including the iPhone 15 
 
 | Model | Weights | Runs on | When | Job |
 | :--- | :--- | :--- | :--- | :--- |
-| Silero VAD | FluidAudio `silero-vad-coreml` | Neural Engine | The whole time the microphone is on | Decide that someone started or stopped |
-| Paraformer-large | FluidAudio `paraformer-large-zh-coreml`, FP16 | Neural Engine | While a line is still open | The dotted live words |
+| Silero VAD | FluidAudio `silero-vad-coreml` | Neural Engine | The whole time the microphone is on | Decide that someone started or stopped, with 512 ms pre-roll and 768 ms pause tolerance |
+| Paraformer-large | FluidAudio `paraformer-large-zh-coreml`, FP16 | Neural Engine | While a line is still open, on the utterance up to 8 s | The dotted live words |
 | Sortformer v2.1 | FluidAudio, balanced setting | Neural Engine | While someone is speaking. Less often when the room is idle | Who is speaking, up to four voices |
-| CAM++ | FluidAudio `campplus-coreml` | Neural Engine | When a line locks | Match the loudest two seconds to a person |
-| MossFormer2 | `kkk4oru/mossformer2-ss-16k-coreml` | Neural Engine | Two voices overlap for about a second. iOS 18 or later | Split those two. Three or more stay mixed |
-| Qwen3-ASR 0.6B | `mlx-community/Qwen3-ASR-0.6B-4bit`, about 708 MB | GPU | 8 GB iPhone, when a line locks | The solid words |
-| Qwen3-ASR 1.7B 4-bit | `mlx-community/Qwen3-ASR-1.7B-4bit`, about 1.6 GB | GPU | 12 GB iPhone, when a line locks | The solid words |
-| Qwen3-ASR 1.7B 8-bit | `mlx-community/Qwen3-ASR-1.7B-8bit`, about 2.5 GB | GPU | Apple Silicon Mac, when a line locks | The solid words |
-| Belle-Whisper large-v3-turbo | `BELLE-2/Belle-whisper-large-v3-turbo-zh`, merged FP16 LoRA in Documents/`loras/<name>` | GPU | That person only, and not when two voices overlap | The solid words for that voice |
+| CAM++ | FluidAudio `campplus-coreml` | Neural Engine | When a line locks | Match the loudest two seconds to a person, fused with stereo spatial seat cues when available |
+| MossFormer2 | `kkk4oru/mossformer2-ss-16k-coreml` | Neural Engine | Two voices overlap for `>= 0.5 s` (`s4` pre-warmed, `{s4, s6, s8}` LRU). iOS 18 or later | Split those two, filtered by energy-ratio and waveform-cosine bleed gates. Three or more stay mixed |
+| Qwen3-ASR 0.6B | `mlx-community/Qwen3-ASR-0.6B-4bit`, about 708 MB | GPU (serial queue) | 8 GB iPhone, when a line locks | The solid words |
+| Qwen3-ASR 1.7B 4-bit | `mlx-community/Qwen3-ASR-1.7B-4bit`, about 1.6 GB | GPU (serial queue) | 12 GB iPhone, when a line locks | The solid words |
+| Qwen3-ASR 1.7B 8-bit | `mlx-community/Qwen3-ASR-1.7B-8bit`, about 2.5 GB | GPU (serial queue) | Apple Silicon Mac, when a line locks | The solid words |
+| Belle-Whisper large-v3-turbo | `BELLE-2/Belle-whisper-large-v3-turbo-zh`, merged FP16 LoRA in Documents/`loras/<name>` | GPU (serial queue) | That person only, and not when two voices overlap | The solid words for that voice |
 
 A raw PEFT folder is not loaded. Overlapping speech stays on Qwen3-ASR, because that audio is not one voice. There is no denoiser in the list. The echo-cancellation model in FluidAudio needs a loudspeaker recording, and this app does not use it.
 
@@ -127,7 +143,7 @@ Ship the adapter only if the held-out error drops and everyone else's clean spee
 
 ## Screen
 
-Dark charcoal (`#141619`) is the default. Light warm paper is one tap away. Each person has a color. A line's solid text is Qwen3-ASR. The dotted text is Paraformer and can still change. Overlap is labeled 同时说话 when Sortformer has two slots at once. If someone scrolls up to reread, auto-scroll stops and **回到最新** appears. **暂停** holds the phone screen without stopping the microphone.
+Dark charcoal (`#141619`) is the default. Light warm paper (`#F8F7F4`) is one tap away. Each person has a high-contrast color. A line's solid text is Qwen3-ASR; the dotted text is Paraformer and can still change. Overlap is labeled **同时说话** when Sortformer has two voices at once that cannot be cleanly separated. The canvas keeps the latest 300 turns in a lazy list so long dinners stay smooth. If someone scrolls up to reread, auto-scroll stops and **回到最新** appears. **暂停** holds the phone screen without stopping the microphone.
 
 Tap a name to answer “这句话是谁说的？” **人** is where you add someone and attach their model. The model button on a row lists folders found in Documents/`loras`.
 
@@ -136,11 +152,13 @@ Tap a name to answer “这句话是谁说的？” **人** is where you add som
 ```text
 mingsheng/
 ├── apple/                 # SwiftUI app (iOS, macOS, tvOS) and Swift packages
-│   ├── Sources/MingShengCore/         # turns, palette, LocalAgreement-2, voiceprint binder
-│   ├── Sources/MingShengML/           # SpeechEngine, audio, hardware tier
+│   ├── Sources/MingShengCore/         # turns, palette, LocalAgreement-2, CaptionTextGuard, AudioMath (stereo spatial cues & valley/crossfade DSP), voiceprint binder
+│   ├── Sources/MingShengML/           # TableSpeechEngine, stereo/mono capture, OverlapSeparator (MossFormer2), hardware tier
 │   ├── Sources/MingShengCompanion/    # WebSocket, browser display, SharePlay
-│   ├── Sources/MingShengUI/           # caption canvas
-│   └── Sources/MingShengApp/
+│   ├── Sources/MingShengUI/           # caption canvas, speaker & model sheets
+│   ├── Sources/MingShengApp/
+│   └── Tests/MingShengCoreTests/      # unit tests for stabilizer, duplicate guard, spatial DSP, and assignment
+├── assets/                # app icon and README UI mockups (iPhone dark/light, browser large screen)
 ├── web-display/           # the browser large screen
 ├── backend/               # the same protocol, used for the demo and tests
 ├── scripts/train_grandpa_lora.py
@@ -205,8 +223,8 @@ To publish:
 
 ```bash
 # set MARKETING_VERSION in apple/project.yml to the same number, commit, then
-git tag v1.2.4
-git push origin v1.2.4
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 The icon opens for 7 days. Installing that same IPA again refreshes the 7 days. A free Apple ID can have 3 sideloaded apps at once.

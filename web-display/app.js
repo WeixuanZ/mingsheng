@@ -153,6 +153,7 @@
       return;
     }
     if (evt.type === 'session_control') {
+      if (typeof evt.action === 'string' && evt.action.startsWith('pace ')) return;
       state.paused = evt.action === 'pause';
       document.getElementById('btnPause').textContent = state.paused ? '继续' : '暂停';
       elStatusDot.classList.toggle('paused', state.paused);
@@ -161,8 +162,28 @@
     }
     if (evt.type === 'caption_upsert') {
       if (state.paused) return;
+      if (evt.is_final && !evt.committed_text && !evt.tentative_text) {
+        const existing = state.turns.get(evt.turn_id);
+        if (existing && existing.tentative_text && existing.tentative_text !== '…') {
+          existing.committed_text = existing.tentative_text;
+          existing.tentative_text = '';
+          existing.is_final = true;
+          renderTurn(existing);
+        } else {
+          state.turns.delete(evt.turn_id);
+          const stale = document.querySelector(`.turn-row[data-turn-id="${evt.turn_id}"]`);
+          if (stale) stale.remove();
+        }
+        return;
+      }
       state.turns.set(evt.turn_id, evt);
       renderTurn(evt);
+      if (state.turns.size > 300) {
+        const oldestKey = state.turns.keys().next().value;
+        state.turns.delete(oldestKey);
+        const oldestRow = document.querySelector(`.turn-row[data-turn-id="${oldestKey}"]`);
+        if (oldestRow) oldestRow.remove();
+      }
     }
   }
 
